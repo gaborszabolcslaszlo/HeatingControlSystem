@@ -1,6 +1,6 @@
 {
-    "wifiSSID": "GaborEniko",
-    "wifiPassword": "eniko1980",
+    "wifiSSID": "XIY3H679",
+    "wifiPassword": "lacalaca",
     "AP_SSID": "kazanAP",
     "hostname": "Kazanvezerlo",
     "AP_Password": "12345678",
@@ -10,9 +10,9 @@
         "KAZAN": [
             {
                 "name": "Kazan",
-                "retourTempProtValue": 38,
+                "retourTempProtValue": 35,
                 "tourTempProtValue": 80,
-                "activationThreshold": 34,
+                "activationThreshold": 30,
                 "preheatFromPuffer": {
                     "enabled": true,
                     "bufferName": "Puffer950l",
@@ -22,7 +22,12 @@
                     "targetTemp": 38,
                     "pumpSignal": 30,
                     "bufferPumpSignal": 100,
-                    "stopPumpIds": [ 3, 5, 6, 8 ]
+                    "stopPumpIds": [
+                        4,
+                        5,
+                        6,
+                        9
+                    ]
                 },
                 "coolingFromPuffer": {
                     "enabled": true,
@@ -32,7 +37,12 @@
                     "stopDeltaTemp": 1,
                     "pumpSignal": 30,
                     "bufferPumpSignal": 100,
-                    "stopPumpIds": [ 3, 5, 6, 8 ]
+                    "stopPumpIds": [
+                        3,
+                        5,
+                        6,
+                        8
+                    ]
                 },
                 "sensors": [
                     {
@@ -74,7 +84,8 @@
         "RADIATOR": [
             {
                 "name": "PadloKozos",
-                "sensors": [ {
+                "sensors": [
+                    {
                         "model": "DS12B20",
                         "position": "tour",
                         "id": "2891706A0000007E",
@@ -185,9 +196,9 @@
                         "IOnumber": 9,
                         "pid": {
                             "enabled": true,
-                            "p": -0.6,
+                            "p": -3.6,
                             "i": -0.1,
-                            "d": 0,
+                            "d": -0.2,
                             "deadZoneMin": 0,
                             "deadZoneMax": 9,
                             "tempSensorId": "2832B643D42F2A25",
@@ -212,12 +223,12 @@
                         "dischargepump": true,
                         "pid": {
                             "enabled": true,
-                            "p": 0.1,
-                            "i": 1,
-                            "d": 0,
+                            "p": 3.1,
+                            "i": 0.1,
+                            "d": 0.3,
                             "deadZoneMin": 0,
                             "deadZoneMax": 9,
-                            "tempSensorId": "2832B643D42F2A25",
+                            "tempSensorId": "2891706A0000007E",
                             "setPoint": 60
                         }
                     },

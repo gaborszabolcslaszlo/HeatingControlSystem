@@ -61,7 +61,11 @@ private:
     std::string schemaSignature;
     std::string writtenSchemaSignature;
     String activeFile;
+    String failedFile;
     unsigned long lastCaptureMs = 0;
+    unsigned long lastSpaceCheckMs = 0;
+    unsigned long lastWriteFailureMs = 0;
+    bool writeRetryPending = false;
     uint32_t previousTimestamp = 0;
     int32_t previousDelta = 0;
     bool hasTimestamp = false;
@@ -70,9 +74,9 @@ private:
     unsigned long rawDownloadStartedMs = 0;
 
     void collectFields();
-    void ensureFile();
-    void writeSchema();
-    void writeSample(const std::vector<const Field *> &changed);
+    bool ensureFile();
+    bool writeSchema();
+    bool writeSample(const std::vector<const Field *> &changed);
     String fileNameForDate(const String &date) const;
     String currentDate() const;
     bool validDate(const String &date) const;

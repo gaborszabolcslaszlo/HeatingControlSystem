@@ -45,9 +45,15 @@ public:
 
     void reset(float currentInput);
 
+    // Track the applied command while another controller owns the actuator.
+    void trackOutput(float setpoint, float input, float appliedOutput);
+
     float compute(float setpoint,
                   float input);
 
+private:
+    bool tracking = false;
+    float trackedOutput = 0.0f;
 };
 
 #endif

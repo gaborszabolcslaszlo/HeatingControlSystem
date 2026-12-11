@@ -27,6 +27,7 @@ std::map<std::string, float> Sensor::SensorsValue;
 std::map<int, int> outputs;
 void writeIO(int id, int value) { outputs[id] = value; }
 void writePwmIO(int id, int value) { outputs[id] = value; }
+bool getManualIOValue(int, int &) { return false; }
 void logMessage(const char *, ...) {}
 
 struct Fixture
@@ -56,13 +57,15 @@ struct Fixture
         // Disabled PID still has to circulate during the manual operation.
         buffer.addPump(Pump(9,"charge","mock",100,0,"PWM",0,false,pid));
         buffer.addPump(Pump(8,"discharge","mock",100,0,"PWM",0,true,pid));
+        buffer.addPump(Pump(4,"charge relay","mock",100,0,"ON/OFF",0,false,pid));
+        buffer.addPump(Pump(3,"discharge relay","mock",100,0,"ON/OFF",0,true,pid));
         consumer.addPump(Pump(6,"consumer","mock",100,0,"ON/OFF",0,false,pid));
         for (auto *config : {&boiler.preheatFromPuffer, &boiler.coolingFromPuffer})
         {
             config->enabled=true;
             config->bufferName="Buffer";
             config->maxDurationMs=300000;
-            config->stopPumpIds={6,8};
+            config->stopPumpIds=config == &boiler.preheatFromPuffer ? std::vector<int>{6,9,4} : std::vector<int>{6,8,3};
         }
         controller.addBoiler(boiler); controller.addBuffer(buffer); controller.addConsumer(consumer);
         controller.setElements({&boiler,&buffer,&consumer});
@@ -84,7 +87,7 @@ struct Fixture
         controller.run();
         assert(controller.getState() == (cooling ? HeatingController::COOLING_BOILER : HeatingController::PREHEATING_BOILER));
         assert(boiler.getState() == (cooling ? Kazan::COOLING_FROM_PUFFER : Kazan::PREHEAT_FROM_PUFFER));
-        assert(outputs[7]==100 && outputs[9]==100 && outputs[6]==0 && outputs[8]==0);
+        assert(outputs[7]==100 && outputs[cooling ? 9 : 8]==100 && outputs[6]==0 && outputs[cooling ? 8 : 9]==0);
         assert(buffer.getState()==Puffer::CHARGE);
     }
 };
@@ -131,12 +134,12 @@ void test_configured_timeout_boundary(bool cooling)
     clockMs += config.maxDurationMs - 1;
     f.controller.run();
     assert(f.controller.isBoilerBufferOperationActive());
-    assert(outputs[7] == 100 && outputs[9] == 100);
+    assert(outputs[7] == 100 && outputs[cooling ? 9 : 8] == 100);
     ++clockMs;
     f.controller.run();
     assert(f.boiler.getState() == Kazan::COOLD);
     assert(!f.controller.isBoilerBufferOperationActive());
-    assert(outputs[7] == 0 && outputs[9] == 0);
+    assert(outputs[7] == 0 && outputs[9] == 0 && outputs[8] == 0);
 }
 
 void test_preheat_cancel_restores_pump_control()
@@ -148,7 +151,7 @@ void test_preheat_cancel_restores_pump_control()
     f.controller.run();
     assert(f.boiler.getState() == Kazan::COOLD);
     assert(!f.controller.isBoilerBufferOperationActive());
-    assert(outputs[7] == 0 && outputs[9] == 0);
+    assert(outputs[7] == 0 && outputs[9] == 0 && outputs[8] == 0);
     f.consumer.pumps[0].enable();
     f.consumer.pumps[0].update();
     assert(outputs[6] == 100);
@@ -161,17 +164,16 @@ int main()
         Fixture f;
         auto &config = cooling ? f.boiler.coolingFromPuffer : f.boiler.preheatFromPuffer;
         config.bufferPumpSignal = 45;
-        PID pid(0,0,0);
-        f.buffer.addPump(Pump(4,"charge relay","mock",100,0,"ON/OFF",0,false,pid));
         std::string error;
         assert(f.controller.requestBoilerBufferOperation("Boiler", cooling, error));
         f.controller.run();
-        assert(outputs[9] == 45);
-        assert(outputs[7] == 100 && outputs[4] == 100);
-        assert(outputs[6] == 0 && outputs[8] == 0);
+        assert(outputs[cooling ? 9 : 8] == 45);
+        assert(outputs[7] == 100 && outputs[cooling ? 4 : 3] == 100);
+        assert(outputs[6] == 0 && outputs[cooling ? 8 : 9] == 0);
+        assert(outputs[cooling ? 3 : 4] == 0);
         assert(f.controller.cancelBoilerBufferOperation("Boiler", error));
         f.controller.run();
-        assert(outputs[9] == 0 && outputs[4] == 0);
+        assert(outputs[cooling ? 9 : 8] == 0 && outputs[cooling ? 4 : 3] == 0);
     }
     puts("PASS: separate buffer PWM for preheat and cooling");
     test_preheat_overheat_takes_priority_over_timeout_and_target();

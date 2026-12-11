@@ -78,3 +78,13 @@ void clearManualIO(int id)
   }
 }
 
+bool getManualIOValue(int id, int &value)
+{
+  if (id < 0 || id >= static_cast<int>(manualIOOverrides.size()) ||
+      !manualIOOverrides[static_cast<size_t>(id)])
+    return false;
+  const auto found = IOMap.find(id);
+  value = found == IOMap.end() ? 0 : found->second;
+  return true;
+}
+

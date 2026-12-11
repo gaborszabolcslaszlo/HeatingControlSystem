@@ -89,7 +89,9 @@ inline bool validateBoilerBufferConfiguration(JsonObject system, std::string &er
                     return fail("Boiler operation requires supply/return sensors and boiler body sensor");
                 for (JsonObject pump : element["pumps"].as<JsonArray>())
                 {
-                    if (pump["dischargepump"] | false)
+                    const bool discharge = pump["dischargepump"] | false;
+                    const bool cooling = std::string(key) == "coolingFromPuffer";
+                    if (element == buffer ? discharge != !cooling : discharge)
                         continue;
                     const int signal = element == buffer && std::string(pump["workingMode"] | "") == "PWM"
                                            ? (config["bufferPumpSignal"] | defaultSignal) : defaultSignal;

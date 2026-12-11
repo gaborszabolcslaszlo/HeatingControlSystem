@@ -1,4 +1,5 @@
 #include "pump.h"
+#include "../hardware_io.h"
 
 extern void writePwmIO(int id, int duty);
 extern void writeIO(int id, int value);
@@ -87,9 +88,32 @@ void Pump::print()
 
 void Pump::update()
 {
+    int manualValue = 0;
+    const bool manual = getManualIOValue(id, manualValue);
+    int relayValue = 0;
+    const bool relayStopped = workingMode == PumpWorkingMode::PWM &&
+        getManualIOValue(SaftyIOnumberForAnalog, relayValue) && relayValue <= 0;
+    const auto track = [this](int output)
+    {
+        if (workingMode == PumpWorkingMode::PWM && pid_c.allparamok)
+        {
+            const auto sensor = Sensor::SensorsValue.find(pid_c.tempSensorId);
+            if (sensor != Sensor::SensorsValue.end())
+                pid_c.trackOutput(pid_c.setPointConfig, sensor->second, output);
+        }
+    };
+    if (manual || relayStopped)
+    {
+        controlSignal = manual ? manualValue : 0;
+        track(relayStopped ? 0 : controlSignal);
+        if (!manual)
+            writePwmIO(id, 0);
+        return;
+    }
     if (operationOverride >= 0)
     {
         controlSignal = operationOverride;
+        track(controlSignal);
         if (workingMode == PumpWorkingMode::ONOFF)
             writeIO(id, controlSignal);
         else if (workingMode == PumpWorkingMode::PWM)
@@ -100,6 +124,7 @@ void Pump::update()
     if (!active)
     {
         controlSignal = 0;
+        track(0);
         if (workingMode == PumpWorkingMode::ONOFF)
         {
             writeIO(id, 0);
@@ -126,6 +151,7 @@ void Pump::update()
         {
             // Letiltott PID esetén a korábbi PWM érték nem maradhat a kimeneten.
             controlSignal = 0;
+            track(0);
         }
         writePwmIO(id, controlSignal);
     }

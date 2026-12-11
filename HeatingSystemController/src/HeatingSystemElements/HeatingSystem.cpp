@@ -332,6 +332,21 @@ void HeatingSystem::intiHeatingSystem(const std::string &filename)
                 {
                     SaftyIOnumberForAnalog = pump["SaftyIOnumberForAnalog"];
                 }
+                else if (workingMode == "PWM")
+                {
+                    // Existing buffer configs pair mainCharge/mainCharge_IO
+                    // and mainDischarge/mainDischarge_IO without an explicit link.
+                    for (JsonObject relay : pumps)
+                    {
+                        const std::string relayName = relay["name"] | "";
+                        const std::string relayMode = relay["workingMode"] | "";
+                        if (relayName == pumpName + "_IO" && relayMode == "ON/OFF")
+                        {
+                            SaftyIOnumberForAnalog = relay["IOnumber"];
+                            break;
+                        }
+                    }
+                }
 
                 PID pid_c = PID(0.0f, 0.0f, 0.0f);
                 if (pump.containsKey("pid"))

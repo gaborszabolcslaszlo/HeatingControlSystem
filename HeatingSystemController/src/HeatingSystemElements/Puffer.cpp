@@ -95,8 +95,10 @@ void Puffer::update()
     retourTemp = HeatingElement::getReTourTemperature();
     bodyTemp = HeatingElement::getBodyTemperature();
 
-    // Serial.print("Puffer: ");
-    HeatingElement::update();
+    // Előbb alkalmazzuk az aktuális pufferállapotot, hogy a megfelelő
+    // pumpák PID-je legyen aktív, mielőtt a pumpák frissülnek.
+    // Ellenkező esetben DISCHARGE állapotba váltáskor a korábban aktív
+    // charge PID még egy ciklusban lefuthat.
     sm.run();
     HeatingElement::update();
     // Serial.println(getStateName(sm.getState()));
@@ -110,8 +112,8 @@ void Puffer::run()
     retourTemp = HeatingElement::getReTourTemperature();
     bodyTemp = HeatingElement::getBodyTemperature();
 
-    // Serial.print("Puffer: ");
-    HeatingElement::update();
+    // Az állapotválasztásnak meg kell előznie a pumpák/PID-ek frissítését.
+    // Így DISCHARGE alatt a charge PID nem számol és nem érinti a kimenetet.
     sm.run();
     HeatingElement::update();
     // Serial.println(getStateName(sm.getState()));

@@ -747,7 +747,7 @@ bool HeatingController::requestBoilerBufferOperation(const std::string &boilerNa
     if (!bufferOperationPossible(*boiler, *buffer, cooling, true, error))
         return false;
 
-    // Csak a kazán és a kijelölt puffer töltőágának pumpáit indítjuk.
+    // Preheat uses buffer discharge; boiler cooling uses buffer charge.
     std::vector<Pump *> runPumps;
     std::vector<int> runSignals;
     for (HeatingElement *element : {static_cast<HeatingElement *>(boiler), static_cast<HeatingElement *>(buffer)})
@@ -755,7 +755,7 @@ bool HeatingController::requestBoilerBufferOperation(const std::string &boilerNa
         size_t count = 0;
         for (Pump &pump : element->pumps)
         {
-            if (pump.dischargepump)
+            if (element == buffer ? pump.dischargepump != !cooling : pump.dischargepump)
                 continue;
             const int signal = element == buffer && pump.workingMode == PumpWorkingMode::PWM &&
                                        config.bufferPumpSignal >= 0
