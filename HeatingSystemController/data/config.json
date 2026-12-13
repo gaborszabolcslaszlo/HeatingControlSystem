@@ -1,11 +1,35 @@
 {
-    "wifiSSID": "XIY3H679",
-    "wifiPassword": "lacalaca",
+    "wifiSSID": "GaborEniko",
+    "wifiPassword": "eniko1980",
     "AP_SSID": "kazanAP",
     "hostname": "Kazanvezerlo",
     "AP_Password": "12345678",
     "WifiMode": "STA+AP",
     "comType": "API",
+    "Extensions": [
+        {
+            "name": "Floor_and_Ceiling",
+            "deviceId": "floor-ceiling-01",
+            "token": "b5b756f5029f147e4ecfecc3d8d5eceedc8c4cd0fabaecda16f1744592b8f869",
+            "ioOffset": 100,
+            "pollIntervalMs": 1000,
+            "timeoutMs": 5000,
+            "outputs": [
+                {
+                    "channel": 6,
+                    "mode": "ON/OFF",
+                    "startupValue": 0,
+                    "failsafeValue": 0
+                },
+                {
+                    "channel": 5,
+                    "mode": "ON/OFF",
+                    "startupValue": 0,
+                    "failsafeValue": 0
+                }
+            ]
+        }
+    ],
     "HeatingSystem": {
         "KAZAN": [
             {
@@ -118,6 +142,49 @@
                         "IOnumber": 5
                     }
                 ]
+            },
+            {
+                "name": "PadloKozos_Test",
+                "sensors": [
+                    {
+                        "name": "test_tour",
+                        "extension": "Floor_and_Ceiling",
+                        "model": "DS12B20",
+                        "position": "tour",
+                        "id": "28FF000000000001",
+                        "minTemp": 0,
+                        "maxTemp": 100
+                    },
+                    {
+                        "name": "test_retour",
+                        "extension": "Floor_and_Ceiling",
+                        "model": "DS12B20",
+                        "position": "retour",
+                        "id": "28FF000000000002",
+                        "minTemp": 0,
+                        "maxTemp": 100
+                    }
+                ],
+                "pumps": [
+                    {
+                        "name": "test_kozos",
+                        "extension": "Floor_and_Ceiling",
+                        "model": "stream",
+                        "maxControlSig": 100,
+                        "minControlSig": 0,
+                        "workingMode": "ON/OFF",
+                        "IOnumber": 106
+                    },
+                    {
+                        "name": "test_osztok",
+                        "extension": "Floor_and_Ceiling",
+                        "model": "ferro",
+                        "maxControlSig": 100,
+                        "minControlSig": 0,
+                        "workingMode": "ON/OFF",
+                        "IOnumber": 105
+                    }
+                ]
             }
         ],
         "PUFER": [
@@ -201,8 +268,8 @@
                             "d": -0.2,
                             "deadZoneMin": 0,
                             "deadZoneMax": 9,
-                            "tempSensorId": "2832B643D42F2A25",
-                            "setPoint": 45
+                            "tempSensorId": "2881506B00000052",
+                            "setPoint": 60
                         }
                     },
                     {
@@ -240,6 +307,50 @@
                         "workingMode": "ON/OFF",
                         "dischargepump": true,
                         "IOnumber": 3
+                    }
+                ]
+            }
+        ],
+        "BOJLER": [
+            {
+                "name": "Bojler",
+                "sensors": [
+                    { "model": "DS18B20", "position": "tour", "id": "28FF000000000101" },
+                    { "model": "DS18B20", "position": "retour", "id": "28FF000000000102" },
+                    { "model": "DS18B20", "position": "bojler_in", "id": "28FF000000000103" },
+                    { "model": "DS18B20", "position": "bojler_out", "id": "28FF000000000104" },
+                    { "model": "DS18B20", "position": "body", "id": "28FF000000000105", "level": 25 },
+                    { "model": "DS18B20", "position": "body", "id": "28FF000000000106", "level": 50 },
+                    { "model": "DS18B20", "position": "body", "id": "28FF000000000107", "level": 75 }
+                ],
+                "pumps": [
+                    {
+                        "name": "bojler_pwm",
+                        "model": "ferro",
+                        "maxControlSig": 100,
+                        "minControlSig": 0,
+                        "workingMode": "PWM",
+                        "IOnumber": 10,
+                        "SaftyIOnumberForAnalog": 11,
+                        "pid": {
+                            "enabled": true,
+                            "p": 5.0,
+                            "i": 0.0,
+                            "d": 0.0,
+                            "errorExpression": {
+                                "op": "-",
+                                "left": { "sensorId": "28FF000000000102" },
+                                "right": { "sensorId": "28FF000000000103" }
+                            }
+                        }
+                    },
+                    {
+                        "name": "bojler_normal",
+                        "model": "ferro",
+                        "maxControlSig": 100,
+                        "minControlSig": 0,
+                        "workingMode": "ON/OFF",
+                        "IOnumber": 11
                     }
                 ]
             }

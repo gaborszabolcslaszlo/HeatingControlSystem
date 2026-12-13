@@ -24,6 +24,7 @@ constexpr uint8_t SAMPLE_ABSOLUTE_TIMESTAMP = 0;
 constexpr uint8_t SAMPLE_DELTA_OF_DELTA = 1;
 constexpr size_t MAX_STATE_LOG_FRAME_SIZE = 4096U;
 constexpr size_t MAX_STATE_LOG_FILE_SIZE = 64U * 1024U;
+constexpr uint8_t stateLogHeader[] = {'H', 'L', 'O', 'G', 1, 0, 0, 0};
 constexpr size_t MAX_STATE_HISTORY_RESPONSE_SIZE = 48U * 1024U;
 constexpr size_t STATE_LOG_MIN_FREE_BYTES = 64U * 1024U;
 
@@ -42,27 +43,29 @@ void removeOldStateLogs(const String &protectedFile)
     const size_t total = SPIFFS.totalBytes();
     // SPIFFS needs spare pages for garbage collection, not just the next frame.
     const size_t reserve = std::min(total, std::max(STATE_LOG_MIN_FREE_BYTES, total / 4));
-    while (total > 0 && SPIFFS.usedBytes() > total - reserve)
+    if (total == 0 || SPIFFS.usedBytes() <= total - reserve)
+        return;
+
+    std::vector<String> candidates;
+    File root = SPIFFS.open("/");
+    for (File entry = root.openNextFile(); entry; entry = root.openNextFile())
     {
-        std::vector<String> candidates;
-        File root = SPIFFS.open("/");
-        File entry = root.openNextFile();
-        while (entry)
-        {
-            String name = entry.name();
-            if (!name.startsWith("/"))
-                name = String("/") + name;
-            if ((name.startsWith("/state_") || name.startsWith("state_")) &&
-                name.endsWith(".bin") && name != protectedFile)
-                candidates.push_back(name);
-            entry.close();
-            entry = root.openNextFile();
-        }
-        root.close();
-        if (candidates.empty())
+        String name = entry.name();
+        if (!name.startsWith("/"))
+            name = String("/") + name;
+        if (name.startsWith("/state_") && name.endsWith(".bin") && name != protectedFile)
+            candidates.push_back(name);
+        entry.close();
+    }
+    root.close();
+
+    // Enumerate once: rescanning a crowded partition after every deletion
+    // keeps the loop task occupied precisely when SPIFFS is already slow.
+    std::sort(candidates.begin(), candidates.end());
+    for (const String &oldest : candidates)
+    {
+        if (SPIFFS.usedBytes() <= total - reserve)
             break;
-        std::sort(candidates.begin(), candidates.end());
-        const String oldest = candidates.front();
         File oldFile = SPIFFS.open(oldest, "r");
         const size_t oldSize = oldFile ? oldFile.size() : 0;
         oldFile.close();
@@ -74,21 +77,16 @@ void removeOldStateLogs(const String &protectedFile)
 #endif
 }
 
-bool appendFrame(File &file, uint8_t type, const std::vector<uint8_t> &payload)
+bool appendFrame(const String &path, uint8_t type, const std::vector<uint8_t> &payload)
 {
-    if (!file.seek(file.size(), SeekSet))
+    if (payload.size() > MAX_STATE_LOG_FRAME_SIZE)
         return false;
     const uint16_t length = static_cast<uint16_t>(payload.size());
     const uint16_t crc = StateDataLogger::crc16(payload.data(), payload.size());
     const uint8_t header[] = {type, static_cast<uint8_t>(length & 0xff),
         static_cast<uint8_t>((length >> 8) & 0xff), static_cast<uint8_t>(crc & 0xff),
         static_cast<uint8_t>((crc >> 8) & 0xff)};
-    const bool success = file.write(header, sizeof(header)) == sizeof(header) &&
-        (length == 0 || file.write(payload.data(), length) == length);
-    // A hívó azonnal bezárja a fájlt, ami elvégzi a szükséges lezárást is.
-    // A külön flush minden mintánál jelentősen növelheti a loopTask blokkolási
-    // idejét, különösen nagy vagy töredezett SPIFFS-fájl esetén.
-    return success;
+    return appendSpiffsFile(path, header, sizeof(header), payload.data(), length);
 }
 
 uint16_t readU16(const uint8_t *data)
@@ -167,7 +165,14 @@ void appendJsonString(String &output, const String &value)
 
 void StateDataLogger::begin()
 {
+#ifdef ESP32
+    samples = xQueueCreate(4, sizeof(PendingSample *));
+    started = samples != nullptr;
+    if (!started)
+        Serial.println("State history queue unavailable; skipping state logging");
+#else
     started = true;
+#endif
     resetHistory();
 }
 
@@ -181,7 +186,6 @@ void StateDataLogger::resetHistory()
     previousTimestamp = 0;
     previousDelta = 0;
     hasTimestamp = false;
-    lastCaptureMs = 0;
 }
 
 String StateDataLogger::currentDate() const
@@ -210,7 +214,7 @@ bool StateDataLogger::validDate(const String &date) const
     return true;
 }
 
-void StateDataLogger::collectFields()
+void StateDataLogger::collectFields(std::vector<Field> &fields)
 {
     fields.clear();
 
@@ -226,6 +230,7 @@ void StateDataLogger::collectFields()
 
     for (const auto &pair : Sensor::SensorsValue)
     {
+        if (!std::isfinite(pair.second)) continue;
         Field field{};
         field.type = FLOAT32_VALUE;
         field.temperature = true;
@@ -256,24 +261,10 @@ void StateDataLogger::collectFields()
         }
     }
 
-    std::sort(fields.begin(), fields.end(), [](const Field &left, const Field &right)
-              { return left.key < right.key; });
-
-    std::string signature;
-    uint16_t id = 1;
-    for (Field &field : fields)
-    {
-        field.id = id++;
-        signature += field.key;
-        signature += static_cast<char>(field.type);
-        signature += '|';
-    }
-    schemaSignature = signature;
 }
 
-bool StateDataLogger::ensureFile()
+bool StateDataLogger::ensureFile(const String &date)
 {
-    const String date = currentDate();
     const String datePrefix = String("/state_") + date;
 
     // Normál mintavételnél az aktív szegmens már ismert. Ne szkenneljük végig
@@ -286,7 +277,7 @@ bool StateDataLogger::ensureFile()
         {
             const size_t size = current.size();
             current.close();
-            if (size < MAX_STATE_LOG_FILE_SIZE - MAX_STATE_LOG_FRAME_SIZE)
+            if (size >= sizeof(stateLogHeader) && size < MAX_STATE_LOG_FILE_SIZE - MAX_STATE_LOG_FRAME_SIZE)
                 return true;
         }
     }
@@ -316,19 +307,18 @@ bool StateDataLogger::ensureFile()
         File existing = SPIFFS.open(fileName, "r");
         const size_t size = existing ? existing.size() : MAX_STATE_LOG_FILE_SIZE;
         existing.close();
-        if (size < MAX_STATE_LOG_FILE_SIZE - MAX_STATE_LOG_FRAME_SIZE)
+        if (size == 0 || (size >= sizeof(stateLogHeader) && size < MAX_STATE_LOG_FILE_SIZE - MAX_STATE_LOG_FRAME_SIZE))
             break;
         ++segment;
     }
 
-    if (activeFile == fileName && SPIFFS.exists(fileName))
-    {
-        return true;
-    }
-
     const bool fileChanged = activeFile != fileName;
     activeFile = fileName;
-    if (fileChanged)
+    removeOldStateLogs(activeFile);
+    File file = SPIFFS.open(activeFile, "r");
+    const size_t size = file ? file.size() : 0;
+    file.close();
+    if (fileChanged || size == 0)
     {
         writtenSchemaSignature.clear();
         previousValues.clear();
@@ -338,40 +328,13 @@ bool StateDataLogger::ensureFile()
         previousDelta = 0;
         hasTimestamp = false;
     }
-    removeOldStateLogs(activeFile);
-    File file = SPIFFS.open(activeFile, "a");
-    if (!file)
-    {
-        logError("Binary state log megnyitasa sikertelen: %s\n", activeFile.c_str());
-#ifdef ESP32
-        logError("SPIFFS total=%u used=%u byte\n",
-                 static_cast<unsigned>(SPIFFS.totalBytes()),
-                 static_cast<unsigned>(SPIFFS.usedBytes()));
-#endif
-        return false;
-    }
-    if (file.size() == 0)
-    {
-        const uint8_t header[] = {'H', 'L', 'O', 'G', 1, 0, 0, 0};
-        if (file.write(header, sizeof(header)) != sizeof(header))
-        {
-            file.close();
-            SPIFFS.remove(activeFile);
-            return false;
-        }
-        file.flush();
-    }
-    file.seek(file.size(), SeekSet);
-    file.close();
-    return true;
+    if (size > 0)
+        return size >= sizeof(stateLogHeader);
+    return appendSpiffsFile(activeFile, stateLogHeader, sizeof(stateLogHeader));
 }
 
 bool StateDataLogger::writeSchema()
 {
-    File file = SPIFFS.open(activeFile, "a");
-    if (!file)
-        return false;
-
     std::vector<uint8_t> payload;
     appendU32(payload, 1); // schema version; records remain self-describing
     appendU16(payload, static_cast<uint16_t>(fields.size()));
@@ -382,17 +345,14 @@ bool StateDataLogger::writeSchema()
         payload.push_back(static_cast<uint8_t>(field.key.size()));
         payload.insert(payload.end(), field.key.begin(), field.key.end());
     }
-    const bool success = appendFrame(file, RECORD_SCHEMA, payload);
-    file.close();
-    return success;
+    return appendFrame(activeFile, RECORD_SCHEMA, payload);
 }
 
-bool StateDataLogger::writeSample(const std::vector<const Field *> &changed)
+bool StateDataLogger::writeSample(const std::vector<const Field *> &changed, uint32_t timestamp)
 {
     if (changed.empty())
         return true;
 
-    const uint32_t timestamp = static_cast<uint32_t>(timeClient.getEpochTime());
     std::vector<uint8_t> payload;
     const uint8_t mode = hasTimestamp ? SAMPLE_DELTA_OF_DELTA : SAMPLE_ABSOLUTE_TIMESTAMP;
     payload.push_back(mode);
@@ -423,12 +383,7 @@ bool StateDataLogger::writeSample(const std::vector<const Field *> &changed)
         }
     }
 
-    File file = SPIFFS.open(activeFile, "a");
-    if (!file)
-        return false;
-    const bool success = appendFrame(file, RECORD_SAMPLE, payload);
-    file.close();
-    if (!success)
+    if (!appendFrame(activeFile, RECORD_SAMPLE, payload))
         return false;
     for (const Field *field : changed)
     {
@@ -445,58 +400,101 @@ bool StateDataLogger::writeSample(const std::vector<const Field *> &changed)
     return true;
 }
 
+void StateDataLogger::pauseAfterWriteFailure(const char *operation)
+{
+    failedFile = activeFile;
+    resetHistory();
+    lastWriteFailureMs = millis();
+    writeRetryPending = true;
+    Serial.printf("SPIFFS state log %s failed: %s; retry in 30 s\n", operation, failedFile.c_str());
+}
+
 void StateDataLogger::capture()
 {
     if (!started || millis() - lastCaptureMs < MIN_CAPTURE_INTERVAL_MS)
         return;
+    lastCaptureMs = millis();
+    const uint32_t timestamp = controllerEpochTime();
+#ifdef ESP32
+    if (!flashLoggingAvailable() || uxQueueSpacesAvailable(samples) == 0)
+        return;
+    try
+    {
+        std::unique_ptr<PendingSample> snapshot(new PendingSample);
+        snapshot->timestamp = timestamp;
+        collectFields(snapshot->fields);
+        PendingSample *queued = snapshot.get();
+        if (xQueueSend(samples, &queued, 0) == pdTRUE)
+            snapshot.release();
+    }
+    catch (const std::bad_alloc &)
+    {
+        // History is best-effort; do not interrupt control on heap pressure.
+    }
+#else
+    collectFields(fields);
+    storeSample(timestamp);
+#endif
+}
+
+#ifdef ESP32
+void StateDataLogger::processPending()
+{
+    PendingSample *queued = nullptr;
+    if (!samples || xQueueReceive(samples, &queued, 0) != pdTRUE)
+        return;
+    std::unique_ptr<PendingSample> snapshot(queued);
+    std::unique_lock<std::mutex> lock(historyMutex, std::try_to_lock);
+    if (!lock || rawDownloads.load() != 0)
+        return;
+    try
+    {
+        fields = std::move(snapshot->fields);
+        storeSample(snapshot->timestamp);
+    }
+    catch (const std::bad_alloc &)
+    {
+        pauseAfterWriteFailure("allocation");
+    }
+}
+#endif
+
+void StateDataLogger::storeSample(uint32_t timestamp)
+{
     if (writeRetryPending && millis() - lastWriteFailureMs < 30000UL)
         return;
     writeRetryPending = false;
-
-    // A raw history letöltés AsyncTCP feladatból olvassa a SPIFFS-fájlt.
-    // Ne nyissunk közben írásra ugyanabba a fájlba a loop taskból.
-    if (rawDownloadActive)
+    if (fields.empty())
+        return;
+    const String date = getFormattedDate(timestamp);
+    std::sort(fields.begin(), fields.end(), [](const Field &left, const Field &right)
+              { return left.key < right.key; });
+    schemaSignature.clear();
+    uint16_t id = 1;
+    for (Field &field : fields)
     {
-        if (millis() - rawDownloadStartedMs < 60000UL)
-            return;
-        rawDownloadActive = false;
+        field.id = id++;
+        schemaSignature += field.key;
+        schemaSignature += static_cast<char>(field.type);
+        schemaSignature += '|';
     }
 
-    lastCaptureMs = millis();
-
-    const String date = currentDate();
-    const String datePrefix = String("/state_") + date;
-    // Az aktív fájl lehet /state_YYYY-MM-DD_01.bin is. Csak valódi
-    // dátumváltáskor nullázzuk a history állapotát; a szegmensváltást az
-    // ensureFile() kezeli.
-    if (activeFile.isEmpty() || !activeFile.startsWith(datePrefix))
-    {
-        resetHistory();
-    }
-
-    collectFields();
     // Reclaim space also while appending to the current segment.
     if (millis() - lastSpaceCheckMs >= 10000UL)
     {
         removeOldStateLogs(activeFile);
         lastSpaceCheckMs = millis();
     }
-    if (!ensureFile())
+    if (!ensureFile(date))
     {
-        lastWriteFailureMs = millis();
-        writeRetryPending = true;
+        pauseAfterWriteFailure("open/header");
         return;
     }
-    if (schemaSignature.empty())
-        return;
     if (writtenSchemaSignature != schemaSignature)
     {
         if (!writeSchema())
         {
-            failedFile = activeFile;
-            resetHistory();
-            lastWriteFailureMs = millis();
-            writeRetryPending = true;
+            pauseAfterWriteFailure("schema write");
             return;
         }
         writtenSchemaSignature = schemaSignature;
@@ -512,14 +510,8 @@ void StateDataLogger::capture()
             changed.push_back(&field);
         }
     }
-    if (!writeSample(changed))
-    {
-        logError("Binary state log irasa sikertelen: %s\n", activeFile.c_str());
-        failedFile = activeFile;
-        resetHistory();
-        lastWriteFailureMs = millis();
-        writeRetryPending = true;
-    }
+    if (!writeSample(changed, timestamp))
+        pauseAfterWriteFailure("sample write");
 }
 
 bool StateDataLogger::valuesEqual(const Field &field, const StoredValue &oldValue)
@@ -609,6 +601,14 @@ void StateDataLogger::handleRawGet()
 
     if (fileName.isEmpty())
         fileName = fileNameForDate(date);
+#ifdef ESP32
+    std::unique_lock<std::mutex> lock(historyMutex, std::try_to_lock);
+    if (!lock)
+    {
+        server.send(503, "application/json", "{\"error\":\"state history busy\"}");
+        return;
+    }
+#endif
     File file = SPIFFS.open(fileName, "r");
     if (!file)
     {
@@ -622,36 +622,36 @@ void StateDataLogger::handleRawGet()
     struct RawDownloadContext
     {
         File file;
-        StateDataLogger *logger = nullptr;
+        std::atomic<unsigned int> &activeDownloads;
+        explicit RawDownloadContext(std::atomic<unsigned int> &downloads) : activeDownloads(downloads)
+        {
+            ++activeDownloads;
+        }
+        ~RawDownloadContext()
+        {
+            file.close();
+            --activeDownloads;
+        }
     };
-    auto context = std::make_shared<RawDownloadContext>();
+    auto context = std::make_shared<RawDownloadContext>(rawDownloads);
     // A callback-owned independent handle is required. Sharing the handler's
     // File object and then destroying it can invalidate the async response.
     context->file = SPIFFS.open(fileName, "r");
-    context->logger = this;
     file.close();
     if (!context->file)
     {
         server.send(500, "application/json", "{\"error\":\"failed to open raw state history\"}");
         return;
     }
-    rawDownloadActive = true;
-    rawDownloadStartedMs = millis();
     AsyncWebServerResponse *response = server.currentRequest()->beginChunkedResponse(
         "application/octet-stream",
         [context](uint8_t *buffer, size_t maxLen, size_t) -> size_t
         {
             if (!context->file)
-            {
-                context->logger->rawDownloadActive = false;
                 return 0;
-            }
             const size_t bytesRead = context->file.read(buffer, maxLen);
             if (bytesRead == 0)
-            {
                 context->file.close();
-                context->logger->rawDownloadActive = false;
-            }
 #ifdef ESP32
             else
             {
@@ -957,6 +957,14 @@ void StateDataLogger::handleDelete()
         return;
     }
     const String fileName = fileNameForDate(date);
+#ifdef ESP32
+    std::unique_lock<std::mutex> lock(historyMutex, std::try_to_lock);
+    if (!lock || rawDownloads.load() != 0)
+    {
+        server.send(503, "application/json", "{\"error\":\"state history busy\"}");
+        return;
+    }
+#endif
     if (!SPIFFS.exists(fileName) || !SPIFFS.remove(fileName))
     {
         server.send(404, "application/json", "{\"error\":\"state log not found\"}");
@@ -983,7 +991,7 @@ void StateDataLogger::handleList()
             if (!first)
                 json += ",";
             first = false;
-            json += "{\"name\":\"" + name + "\",\"size\":" + String(entry.size()) + "}";
+            json += "\"" + name + "\"";
         }
         entry = root.openNextFile();
     }
@@ -997,7 +1005,67 @@ void StateDataLogger::handleList()
             if (!first)
                 json += ",";
             first = false;
-            json += "{\"name\":\"" + name + "\",\"size\":" + String(directory.fileSize()) + "}";
+            json += "\"" + name + "\"";
+        }
+    }
+#endif
+
+    json += "]}";
+    server.send(200, "application/json", json);
+}
+
+void StateDataLogger::handleHistoryFileList()
+{
+    const String date = server.hasArg("date") ? server.arg("date") : currentDate();
+    if (!validDate(date))
+    {
+        server.send(400, "application/json", "{\"error\":\"date must be YYYY-MM-DD\"}");
+        return;
+    }
+
+    const String prefix = String("/state_") + date;
+    String json = String("{\"date\":\"") + date + "\",\"files\":[";
+    bool first = true;
+
+#ifdef ESP32
+    File root = SPIFFS.open("/");
+    File entry = root.openNextFile();
+    while (entry)
+    {
+        String name = entry.name();
+        if (!name.startsWith("/"))
+            name = String("/") + name;
+
+        const String suffix = name.substring(prefix.length());
+        const bool matches = name.startsWith(prefix) &&
+                             name.endsWith(".bin") &&
+                             (suffix == ".bin" || suffix.startsWith("_"));
+        if (matches)
+        {
+            if (!first)
+                json += ",";
+            first = false;
+            json += "\"" + name + "\"";
+        }
+        entry.close();
+        entry = root.openNextFile();
+    }
+    root.close();
+#else
+    Dir directory = SPIFFS.openDir("/");
+    while (directory.next())
+    {
+        String name = directory.fileName();
+        const String suffix = name.substring(prefix.length());
+        const bool matches = name.startsWith(prefix) &&
+                             name.endsWith(".bin") &&
+                             (suffix == ".bin" || suffix.startsWith("_"));
+        if (matches)
+        {
+            if (!first)
+                json += ",";
+            first = false;
+            json += "\"" + name + "\"";
         }
     }
 #endif

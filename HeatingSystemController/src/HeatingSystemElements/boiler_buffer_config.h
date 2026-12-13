@@ -50,7 +50,7 @@ inline bool validateBoilerBufferConfiguration(JsonObject system, std::string &er
             std::set<int> stopIds;
             for (JsonVariant id : config["stopPumpIds"].as<JsonArray>())
             {
-                if (!id.is<int>() || id.as<int>() < 0 || id.as<int>() > 15 ||
+                if (!id.is<int>() || id.as<int>() < 0 || id.as<int>() > 65535 ||
                     pumpIds[id.as<int>()] != 1 || !stopIds.insert(id.as<int>()).second)
                     return fail("stopPumpIds contains an unknown, ambiguous or duplicate pump IO");
             }

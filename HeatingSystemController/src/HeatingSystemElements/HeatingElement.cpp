@@ -319,10 +319,7 @@ void HeatingElement::update()
         sensor.update(); // Hívjuk meg a függvényt minden szenzorra
     }
 
-    for (Pump &pump : pumps)
-    {
-        pump.update(); // Hívjuk meg a függvényt minden szenzorra
-    }
+    updatePumps();
 
     // Perform the calculation.
     heatTransfer.calculateHeatingTransferDirection(tourSensors, retourSensors, 1.0);
@@ -330,6 +327,12 @@ void HeatingElement::update()
     setStateValue(name, "HT", this->heatTransfer.transferValue);
     setStateValue(name, "NH", this->needHeating ? "true" : "false");
     setStateValue(name, "iA", this->getIsActive() ? "true" : "false");
+}
+
+void HeatingElement::updatePumps()
+{
+    for (Pump &pump : pumps)
+        pump.update();
 }
 
 bool HeatingElement::canSupplyHeat(HeatingElement *element)

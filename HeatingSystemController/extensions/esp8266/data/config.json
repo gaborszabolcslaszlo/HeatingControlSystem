@@ -1,0 +1,15 @@
+{
+  "deviceId": "floor-ceiling-01",
+  "masterSSID": "kazanAP",
+  "masterPassword": "12345678",
+  "masterAddress": "192.168.4.1",
+  "token": "b5b756f5029f147e4ecfecc3d8d5eceedc8c4cd0fabaecda16f1744592b8f869",
+  "sda": 4,
+  "scl": 5,
+  "oneWirePin": 14,
+  "ledPin": 12,
+  "buzzerPin": 13,
+  "pcaAddress": 65,
+  "pwmFrequency": 1000,
+  "inverted": true
+}

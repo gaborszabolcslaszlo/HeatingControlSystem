@@ -5,6 +5,11 @@
 #include <map>
 #include <string>
 #include <vector>
+#ifdef ESP32
+#include <atomic>
+#include <freertos/queue.h>
+#include <mutex>
+#endif
 
 #ifndef STATE_LOG_TEMP_THRESHOLD_C
 #define STATE_LOG_TEMP_THRESHOLD_C 0.1f
@@ -24,11 +29,15 @@ public:
 
     void begin();
     void capture();
+#ifdef ESP32
+    void processPending();
+#endif
 
     void handleGet();
     void handleRawGet();
     void handleDelete();
     void handleList();
+    void handleHistoryFileList();
 
     static uint16_t crc16(const uint8_t *data, size_t length);
 
@@ -70,13 +79,23 @@ private:
     int32_t previousDelta = 0;
     bool hasTimestamp = false;
     bool started = false;
-    volatile bool rawDownloadActive = false;
-    unsigned long rawDownloadStartedMs = 0;
+#ifdef ESP32
+    struct PendingSample
+    {
+        std::vector<Field> fields;
+        uint32_t timestamp;
+    };
+    QueueHandle_t samples = nullptr;
+    std::mutex historyMutex;
+    std::atomic<unsigned int> rawDownloads{0};
+#endif
 
-    void collectFields();
-    bool ensureFile();
+    void collectFields(std::vector<Field> &snapshot);
+    void storeSample(uint32_t timestamp);
+    bool ensureFile(const String &date);
     bool writeSchema();
-    bool writeSample(const std::vector<const Field *> &changed);
+    bool writeSample(const std::vector<const Field *> &changed, uint32_t timestamp);
+    void pauseAfterWriteFailure(const char *operation);
     String fileNameForDate(const String &date) const;
     String currentDate() const;
     bool validDate(const String &date) const;

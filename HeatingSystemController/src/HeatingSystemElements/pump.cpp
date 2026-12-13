@@ -1,4 +1,5 @@
 #include "pump.h"
+#include <cmath>
 #include "../hardware_io.h"
 
 extern void writePwmIO(int id, int duty);
@@ -86,6 +87,59 @@ void Pump::print()
     logDebug("            IOid: %d\n", id);
 }
 
+bool Pump::readPidInput(float &input) const
+{
+    const auto readSensor = [](const std::string &id, float &value) {
+        const auto sensor = Sensor::SensorsValue.find(id);
+        if (sensor == Sensor::SensorsValue.end() || !std::isfinite(sensor->second))
+            return false;
+        value = sensor->second;
+        return true;
+    };
+    if (pid_c.errorExpression.empty())
+        return readSensor(pid_c.tempSensorId, input);
+
+    float stack[maxPidErrorTerms];
+    unsigned int count = 0;
+    for (const PidErrorTerm &term : pid_c.errorExpression)
+    {
+        if (term.operation == PidErrorTerm::SENSOR || term.operation == PidErrorTerm::CONSTANT)
+        {
+            if (count == maxPidErrorTerms)
+                return false;
+            float value = term.constant;
+            if (term.operation == PidErrorTerm::SENSOR &&
+                (!readSensor(term.sensorId, value) || value <= -100.0f))
+                return false;
+            stack[count++] = value;
+            continue;
+        }
+        if (count < 2)
+            return false;
+        const float right = stack[--count];
+        float &left = stack[count - 1];
+        switch (term.operation)
+        {
+        case PidErrorTerm::ADD: left += right; break;
+        case PidErrorTerm::SUBTRACT: left -= right; break;
+        case PidErrorTerm::MULTIPLY: left *= right; break;
+        case PidErrorTerm::DIVIDE:
+            if (right == 0.0f)
+                return false;
+            left /= right;
+            break;
+        default: return false;
+        }
+        if (!std::isfinite(left))
+            return false;
+    }
+    if (count != 1 || !std::isfinite(stack[0]))
+        return false;
+    // The existing PID uses setpoint - input; an expression is already the error.
+    input = -stack[0];
+    return true;
+}
+
 void Pump::update()
 {
     int manualValue = 0;
@@ -97,9 +151,9 @@ void Pump::update()
     {
         if (workingMode == PumpWorkingMode::PWM && pid_c.allparamok)
         {
-            const auto sensor = Sensor::SensorsValue.find(pid_c.tempSensorId);
-            if (sensor != Sensor::SensorsValue.end())
-                pid_c.trackOutput(pid_c.setPointConfig, sensor->second, output);
+            float input = 0;
+            if (readPidInput(input))
+                pid_c.trackOutput(pid_c.setPointConfig, input, output);
         }
     };
     if (manual || relayStopped)
@@ -124,7 +178,10 @@ void Pump::update()
     if (!active)
     {
         controlSignal = 0;
-        track(0);
+        if (pid_c.errorExpression.empty())
+            track(0);
+        else
+            pid_c.reset(0);
         if (workingMode == PumpWorkingMode::ONOFF)
         {
             writeIO(id, 0);
@@ -144,8 +201,19 @@ void Pump::update()
     {
         if (pid_c.allparamok && pid_c.enabled)
         {
-            float tempValue = Sensor::SensorsValue[std::string(pid_c.tempSensorId.c_str())];
-            controlSignal = static_cast<int>(pid_c.compute(pid_c.setPointConfig, tempValue));
+            float input = 0;
+            if (!readPidInput(input) || (!pid_c.errorExpression.empty() && input >= 0.0f))
+            {
+                controlSignal = 0;
+                pid_c.reset(input);
+            }
+            else
+            {
+                const float demand = pid_c.compute(pid_c.setPointConfig, input);
+                controlSignal = std::isfinite(demand) ? static_cast<int>(demand) : 0;
+                if (!std::isfinite(demand))
+                    pid_c.reset(input);
+            }
         }
         else
         {
@@ -167,8 +235,9 @@ void Pump::enable()
     }
     if (workingMode == PumpWorkingMode::PWM)
     {
-        float tempValue = Sensor::SensorsValue[std::string(pid_c.tempSensorId.c_str())];
-        pid_c.setEnabled(true, tempValue);
+        float input = 0;
+        readPidInput(input);
+        pid_c.setEnabled(true, input);
     }
 }
 
@@ -186,7 +255,8 @@ void Pump::disable()
     }
     if (workingMode == PumpWorkingMode::PWM)
     {
-        float tempValue = Sensor::SensorsValue[std::string(pid_c.tempSensorId.c_str())];
-        pid_c.setEnabled(false, tempValue);
+        float input = 0;
+        readPidInput(input);
+        pid_c.setEnabled(false, input);
     }
 }

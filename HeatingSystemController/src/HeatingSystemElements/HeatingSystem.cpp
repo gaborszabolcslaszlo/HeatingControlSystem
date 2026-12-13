@@ -1,5 +1,6 @@
 
 #include "HeatingSystem.h"
+#include "../extension_config.h"
 #include "boiler_buffer_config.h"
 #ifndef UNIT_TESTING
 #include "system_health.h"
@@ -116,6 +117,8 @@ void HeatingSystem::update()
 #endif
 
     controller.run();
+    for (HeatingElement *waterTank : bojler)
+        waterTank->update();
     HeatingElement::setStateValue(kHeatingControllerStateKey, "state", controller.getModeName());
 
     /* for (HeatingElement *element : mergedList)
@@ -161,7 +164,7 @@ void HeatingSystem::intiHeatingSystem(const std::string &filename)
         logError("Failed to open configuration file.\n");
         return;
     }
-    DeserializationError error = deserializeJson(doc, configFile);
+    DeserializationError error = deserializeJson(doc, configFile, DeserializationOption::NestingLimit(configJsonNestingLimit));
 #else
     // Fájl megnyitása
     std::ifstream configFile(filename);
@@ -174,7 +177,7 @@ void HeatingSystem::intiHeatingSystem(const std::string &filename)
     }
 
     std::string fileContent((std::istreambuf_iterator<char>(configFile)), std::istreambuf_iterator<char>());
-    DeserializationError error = deserializeJson(doc, fileContent);
+    DeserializationError error = deserializeJson(doc, fileContent, DeserializationOption::NestingLimit(configJsonNestingLimit));
 #endif
 
     if (error)
@@ -184,6 +187,8 @@ void HeatingSystem::intiHeatingSystem(const std::string &filename)
         return;
     }
 
+    std::string extensionError;
+    if (!normalizeExtensions(doc, extensionError)) { logError("Extension config: %s\n", extensionError.c_str()); return; }
     JsonObject heatingSystem = doc["HeatingSystem"];
     std::string operationError;
     if (!validateBoilerBufferConfiguration(heatingSystem, operationError))
@@ -355,8 +360,9 @@ void HeatingSystem::intiHeatingSystem(const std::string &filename)
                     float p = pid["p"] | 0.0f;
                     float i = pid["i"] | 0.0f;
                     float d = pid["d"] | 0.0f;
-                    std::string tempSensorId = pid["tempSensorId"];
-                    if (tempSensorId.empty())
+                    const bool usesErrorExpression = pid.containsKey("errorExpression");
+                    std::string tempSensorId = pid["tempSensorId"] | "";
+                    if (!usesErrorExpression && tempSensorId.empty())
                     {
                         logError("Error: tempSensorId is mandatory for PID controller.\n");
                         continue; // Skip this pump if name is missing
@@ -364,11 +370,14 @@ void HeatingSystem::intiHeatingSystem(const std::string &filename)
                     pid_c = PID(p, i, d);
                     pid_c.enabled = pid["enabled"] | true;
                     pid_c.tempSensorId = tempSensorId;
+                    if (usesErrorExpression &&
+                        !compilePidErrorExpression(pid["errorExpression"], pid_c.errorExpression))
+                        continue;
                     pid_c.deadZoneMin = pid["deadZoneMin"] | 0.0f;
                     pid_c.deadZoneMax = pid["deadZoneMax"] | 0.0f;
                     pid_c.outMin = 0.0f;
-                    pid_c.outMax = 99.9;
-                    pid_c.setPointConfig = pid["setPoint"];
+                    pid_c.outMax = usesErrorExpression ? PID::limit(maxControlSig, 0, 100) : 99.9f;
+                    pid_c.setPointConfig = usesErrorExpression ? 0.0f : pid["setPoint"].as<float>();
                     pid_c.allparamok = true;
                 }
                 Pump newPump(IOnumber, pumpName, model, maxControlSig, minControlSig, workingMode, SaftyIOnumberForAnalog, dischargepump, pid_c);
@@ -409,6 +418,9 @@ void HeatingSystem::intiHeatingSystem(const std::string &filename)
             case HeatingElementType::PUFER:
                 this->addPuffer((Puffer *)heatingElement);
                 this->controller.addBuffer(*static_cast<Puffer *>(heatingElement));
+                break;
+            case HeatingElementType::BOJLER:
+                this->addBojler(heatingElement);
                 break;
 
             default:

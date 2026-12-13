@@ -12,6 +12,9 @@ public:
 
     // Bojler vezérlése melegvíz igény esetén
     void manageHotWater(float hotWaterDemandTemp);
+
+protected:
+    void updatePumps() override;
 };
 
 #endif

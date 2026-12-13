@@ -15,6 +15,8 @@ enum class SensorPosition
     TOUR,
     RETOUR,
     BODY,
+    BOJLER_IN,
+    BOJLER_OUT,
     UNKNOWN // Used for error handling
 };
 

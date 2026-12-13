@@ -1,6 +1,7 @@
 #include "hardware_io.h"
 
 #include "app_globals.h"
+#include "extension_bus.h"
 
 namespace
 {
@@ -10,8 +11,9 @@ void applyPwmIO(int id, int duty)
   // A PCA9685 könyvtár százalékos értéket vár (0..100), és maga alakítja
   // át 12 bites számlálóértékre. Itt nem szabad újra 0..4096 tartományra
   // skálázni.
-  pwmController.setChannelDutyCycle(id, static_cast<double>(duty));
+  if (id < 16) pwmController.setChannelDutyCycle(id, static_cast<double>(duty));
 #endif
+  if (isRemoteIO(id)) setRemoteIO(id, duty);
   IOMap[id] = duty;
   isDataNew = true;
 }
@@ -19,12 +21,11 @@ void applyPwmIO(int id, int duty)
 
 void writePwmIO(int id, int duty)
 {
-  if (id < 0 || id > static_cast<int>(MAX_IO_ID))
+  if (id < 0 || id > static_cast<int>(MAX_IO_ID) || (id >= 16 && !isRemoteIO(id)))
   {
     return;
   }
-  if (id >= 0 && id < static_cast<int>(manualIOOverrides.size()) &&
-      manualIOOverrides[static_cast<size_t>(id)])
+  if (manualIOOverrides.count(id) && manualIOOverrides[id])
   {
     return;
   }
@@ -33,36 +34,21 @@ void writePwmIO(int id, int duty)
 
 void writeIO(int id, int value)
 {
-  if (id < 0 || id > static_cast<int>(MAX_IO_ID))
+  if (id < 0 || id > static_cast<int>(MAX_IO_ID) || (id >= 16 && !isRemoteIO(id)))
   {
     return;
   }
-  if (id >= 0 && id < static_cast<int>(manualIOOverrides.size()) &&
-      manualIOOverrides[static_cast<size_t>(id)])
+  if (manualIOOverrides.count(id) && manualIOOverrides[id])
   {
     return;
   }
 
-  if (value > 0)
-  {
-#ifndef TESTINGOVER_API
-    pwmController.setChannelDutyCycle(id, 100.0);
-#endif
-    IOMap[id] = 100;
-  }
-  else
-  {
-#ifndef TESTINGOVER_API
-    pwmController.setChannelDutyCycle(id, 0);
-#endif
-    IOMap[id] = 0;
-  }
-  isDataNew = true;
+  applyPwmIO(id, value > 0 ? 100 : 0);
 }
 
 void setManualPwmIO(int id, int duty)
 {
-  if (id < 0 || id > static_cast<int>(MAX_IO_ID))
+  if (id < 0 || id > static_cast<int>(MAX_IO_ID) || (id >= 16 && !isRemoteIO(id)))
   {
     return;
   }
@@ -72,16 +58,15 @@ void setManualPwmIO(int id, int duty)
 
 void clearManualIO(int id)
 {
-  if (id >= 0 && id < static_cast<int>(manualIOOverrides.size()))
+  if (id >= 0)
   {
-    manualIOOverrides[static_cast<size_t>(id)] = false;
+    manualIOOverrides.erase(id);
   }
 }
 
 bool getManualIOValue(int id, int &value)
 {
-  if (id < 0 || id >= static_cast<int>(manualIOOverrides.size()) ||
-      !manualIOOverrides[static_cast<size_t>(id)])
+  if (id < 0 || !manualIOOverrides.count(id) || !manualIOOverrides[id])
     return false;
   const auto found = IOMap.find(id);
   value = found == IOMap.end() ? 0 : found->second;

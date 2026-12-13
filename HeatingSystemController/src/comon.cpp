@@ -8,8 +8,59 @@
 #include <vector>
 
 #ifndef UNIT_TESTING
+#ifdef ESP32
+#include <esp_sntp.h>
+#include <atomic>
+#include "state_data_logger.h"
+#include "system_health.h"
+#else
+#include <WiFiUdp.h>
+#include <NTPClient.h>
+#endif
+
+namespace {
+constexpr long timeOffsetSeconds = 3600;
+constexpr unsigned long timeSyncIntervalMs = 600000;
+#ifndef ESP32
 WiFiUDP ntpUDP;
-NTPClient timeClient(ntpUDP, "pool.ntp.org", 3600, 600000); // 1 órás időeltolás (3600 másodperc), 600 másodpercenként frissít
+NTPClient timeClient(ntpUDP, "pool.ntp.org", timeOffsetSeconds, timeSyncIntervalMs);
+#endif
+
+int formatLogLine(char *line, size_t size, const char *message, unsigned long timestamp)
+{
+    const unsigned long seconds = timestamp % 86400UL;
+    return snprintf(line, size, "[%02lu:%02lu:%02lu] %s",
+                    seconds / 3600, (seconds / 60) % 60, seconds % 60, message);
+}
+}
+
+void updateControllerTime()
+{
+    if (WiFi.status() != WL_CONNECTED)
+        return;
+#ifdef ESP32
+    // Let lwIP perform DNS and NTP asynchronously instead of waiting in loopTask.
+    static bool started = false;
+    if (!started)
+    {
+        sntp_set_sync_interval(timeSyncIntervalMs);
+        configTime(0, 0, "pool.ntp.org");
+        started = true;
+    }
+#else
+    timeClient.update();
+#endif
+}
+
+unsigned long controllerEpochTime()
+{
+#ifdef ESP32
+    // Keep the existing fixed offset for history timestamps and log filenames.
+    return static_cast<unsigned long>(std::time(nullptr)) + timeOffsetSeconds;
+#else
+    return timeClient.getEpochTime();
+#endif
+}
 
 // Log fájl neve
 const char *logFileName = "/log.txt";
@@ -54,6 +105,30 @@ void createLogFile()
     {
         logFile.close();
     }
+}
+
+bool appendSpiffsFile(const String &path, const uint8_t *data, size_t length,
+                      const uint8_t *tail, size_t tailLength)
+{
+#ifdef ESP32
+    // Arduino File::close() returns void; check fclose() to catch a buffered
+    // write that failed on close. SPIFFS.begin() uses the /spiffs mount point.
+    const String mountedPath = String("/spiffs") + path;
+    FILE *file = fopen(mountedPath.c_str(), "ab");
+    if (!file)
+        return false;
+    const bool written = fwrite(data, 1, length, file) == length &&
+        (tailLength == 0 || fwrite(tail, 1, tailLength, file) == tailLength);
+    return fclose(file) == 0 && written;
+#else
+    File file = SPIFFS.open(path, "a");
+    if (!file)
+        return false;
+    const bool written = file.write(data, length) == length &&
+        (tailLength == 0 || file.write(tail, tailLength) == tailLength);
+    file.close();
+    return written;
+#endif
 }
 
 namespace
@@ -132,197 +207,227 @@ void enforceLogStorage(size_t incomingBytes, const String &currentFile)
         SPIFFS.remove(currentFile);
     }
 }
+
+void writeLogToFile(const String &path, const uint8_t *data, size_t length)
+{
+    static bool retryPending = false;
+    static unsigned long failedAt = 0;
+    if (retryPending && millis() - failedAt < 30000UL)
+        return;
+
+#ifdef ESP32
+    try
+    {
+#endif
+        enforceLogStorage(length, path);
+        retryPending = !appendSpiffsFile(path, data, length);
+#ifdef ESP32
+    }
+    catch (const std::bad_alloc &)
+    {
+        retryPending = true;
+    }
+#endif
+    if (retryPending)
+    {
+        failedAt = millis();
+        // The text was already printed on serial. Do not log a flash error to flash.
+        Serial.printf("SPIFFS text log write failed: %s; retry in 30 s\n", path.c_str());
+    }
+}
 }
 
-String getFormattedDate()
+String getFormattedDate(unsigned long timestamp)
 {
-    const time_t epochTime = static_cast<time_t>(timeClient.getEpochTime());
-    const tm *calendar = gmtime(&epochTime);
+    const time_t epochTime = static_cast<time_t>(timestamp);
+    tm calendar{};
     char dateStr[11] = "1970-01-01";
-    if (calendar != nullptr)
+    if (gmtime_r(&epochTime, &calendar))
     {
         snprintf(dateStr, sizeof(dateStr), "%04d-%02d-%02d",
-                 calendar->tm_year + 1900, calendar->tm_mon + 1, calendar->tm_mday);
+                 calendar.tm_year + 1900, calendar.tm_mon + 1, calendar.tm_mday);
     }
     return String(dateStr);
 }
 
-// Segédfüggvény: aktuális dátummal ellátott log fájl neve
-String getLogFileName()
+String getFormattedDate()
 {
-    // Példa formátum: /log_2025-10-26.txt
-    String dateStr = getFormattedDate(); // pl. "2025-10-26"
-    return String("/log_") + dateStr + ".txt";
+    return getFormattedDate(controllerEpochTime());
 }
 
-void writeLogMessage(const char *format, ...)
+namespace
 {
-    char message[512];
-    va_list arguments;
-    va_start(arguments, format);
-    const int written = vsnprintf(message, sizeof(message), format, arguments);
-    va_end(arguments);
+constexpr size_t logLineCapacity = 560;
+struct LogLine
+{
+    unsigned long timestamp;
+    bool green;
+    char text[logLineCapacity];
+};
 
-    if (written < 0)
-    {
-        return;
-    }
-
-    char line[560];
-    const int lineLength = snprintf(line, sizeof(line), "[%02d:%02d:%02d] %s",
-                                    timeClient.getHours(),
-                                    timeClient.getMinutes(),
-                                    timeClient.getSeconds(),
-                                    message);
-    if (lineLength <= 0)
-    {
-        return;
-    }
-
-    Serial.print(line);
-
-    const size_t lineBytes = strnlen(line, sizeof(line));
-    if (lineBytes == 0)
-    {
-        return;
-    }
-
-    const String currentFile = getLogFileName();
-    if (applicationLogBufferLength > 0 && applicationLogBufferFile != currentFile)
-    {
-        flushLogBuffer(true);
-    }
-
-    if (lineBytes > APPLICATION_LOG_BUFFER_SIZE)
-    {
-        // The formatted line is currently bounded by the local 560-byte
-        // buffer, but keep this path safe if the buffer size is configured
-        // below that value.
-        flushLogBuffer(true);
-        enforceLogStorage(lineBytes, currentFile);
-        File logFile = SPIFFS.open(currentFile, "a");
-        if (logFile)
-        {
-            logFile.seek(logFile.size(), SeekSet);
-            logFile.write(reinterpret_cast<const uint8_t *>(line), lineBytes);
-            logFile.flush();
-            logFile.close();
-        }
-        return;
-    }
-
-    if (applicationLogBufferLength == 0)
-    {
-        applicationLogBufferFile = currentFile;
-        applicationLogBufferStartedAt = millis();
-    }
-
-    if (applicationLogBufferLength + lineBytes > APPLICATION_LOG_BUFFER_SIZE)
-    {
-        flushLogBuffer(true);
-        applicationLogBufferFile = currentFile;
-        applicationLogBufferStartedAt = millis();
-    }
-
-    memcpy(applicationLogBuffer + applicationLogBufferLength, line, lineBytes);
-    applicationLogBufferLength += lineBytes;
-    applicationLogBuffer[applicationLogBufferLength] = '\0';
+String getLogFileName(unsigned long timestamp = controllerEpochTime())
+{
+    return String("/log_") + getFormattedDate(timestamp) + ".txt";
 }
 
-void writeGreenLogMessage(const char *format, ...)
+void flushBufferedLog(bool force)
 {
-    char message[512];
-    va_list arguments;
-    va_start(arguments, format);
-    const int written = vsnprintf(message, sizeof(message), format, arguments);
-    va_end(arguments);
-
-    if (written < 0)
-    {
+    if (applicationLogBufferLength == 0 ||
+        (!force && millis() - applicationLogBufferStartedAt < APPLICATION_LOG_FLUSH_INTERVAL_MS))
         return;
-    }
 
-    char line[560];
-    const int lineLength = snprintf(line, sizeof(line), "[%02d:%02d:%02d] %s",
-                                    timeClient.getHours(),
-                                    timeClient.getMinutes(),
-                                    timeClient.getSeconds(),
-                                    message);
-    if (lineLength <= 0)
-    {
-        return;
-    }
-
-    // ANSI szín csak a terminálra kerül; a fájlba színezés nélküli sor íródik.
-    Serial.print("\033[32m");
-    Serial.print(line);
-    Serial.print("\033[0m");
-
-    const size_t lineBytes = strnlen(line, sizeof(line));
-    if (lineBytes == 0)
-    {
-        return;
-    }
-
-    const String currentFile = getLogFileName();
-    if (applicationLogBufferLength > 0 && applicationLogBufferFile != currentFile)
-    {
-        flushLogBuffer(true);
-    }
-    if (applicationLogBufferLength + lineBytes > APPLICATION_LOG_BUFFER_SIZE)
-    {
-        flushLogBuffer(true);
-        applicationLogBufferFile = currentFile;
-        applicationLogBufferStartedAt = millis();
-    }
-    if (lineBytes <= APPLICATION_LOG_BUFFER_SIZE - applicationLogBufferLength)
-    {
-        if (applicationLogBufferLength == 0)
-            applicationLogBufferStartedAt = millis();
-        memcpy(applicationLogBuffer + applicationLogBufferLength, line, lineBytes);
-        applicationLogBufferLength += lineBytes;
-        applicationLogBufferFile = currentFile;
-        applicationLogBuffer[applicationLogBufferLength] = '\0';
-    }
-    flushLogBuffer(false);
-}
-
-void flushLogBuffer(bool force)
-{
-    if (applicationLogBufferLength == 0)
-    {
-        return;
-    }
-
-    if (!force && millis() - applicationLogBufferStartedAt < APPLICATION_LOG_FLUSH_INTERVAL_MS)
-    {
-        return;
-    }
-
-    const String fileName = applicationLogBufferFile.length() > 0
-                                ? applicationLogBufferFile
-                                : getLogFileName();
-    enforceLogStorage(applicationLogBufferLength, fileName);
-
-    File logFile = SPIFFS.open(fileName, "a");
-    if (logFile)
-    {
-        logFile.seek(logFile.size(), SeekSet);
-        logFile.write(reinterpret_cast<const uint8_t *>(applicationLogBuffer),
-                      applicationLogBufferLength);
-        logFile.flush();
-        logFile.close();
-    }
-
+    writeLogToFile(applicationLogBufferFile, reinterpret_cast<const uint8_t *>(applicationLogBuffer),
+                   applicationLogBufferLength);
     applicationLogBufferLength = 0;
     applicationLogBufferStartedAt = 0;
     applicationLogBufferFile = "";
 }
 
+void printLogLine(const LogLine &line)
+{
+    if (line.green)
+        Serial.print("\033[32m");
+    Serial.print(line.text);
+    if (line.green)
+        Serial.print("\033[0m");
+}
+
+void storeLogLine(const LogLine &line)
+{
+    printLogLine(line);
+    const size_t length = strlen(line.text);
+    const String path = getLogFileName(line.timestamp);
+    if (applicationLogBufferLength > 0 &&
+        (applicationLogBufferFile != path || length > APPLICATION_LOG_BUFFER_SIZE - applicationLogBufferLength))
+        flushBufferedLog(true);
+
+    if (length > APPLICATION_LOG_BUFFER_SIZE)
+    {
+        writeLogToFile(path, reinterpret_cast<const uint8_t *>(line.text), length);
+        return;
+    }
+    if (applicationLogBufferLength == 0)
+    {
+        applicationLogBufferFile = path;
+        applicationLogBufferStartedAt = millis();
+    }
+    memcpy(applicationLogBuffer + applicationLogBufferLength, line.text, length);
+    applicationLogBufferLength += length;
+}
+
+#ifdef ESP32
+constexpr unsigned long loggingStallMs = 10000UL;
+QueueHandle_t logLines = nullptr;
+std::atomic<bool> loggingStarted{false};
+std::atomic<bool> flushRequested{false};
+std::atomic<unsigned long> lastLoggingProgress{0};
+
+void flashLoggingTask(void *)
+{
+    unsigned long lastStorageCheck = millis() - loggingStallMs;
+    for (;;)
+    {
+        lastLoggingProgress.store(millis());
+        LogLine line;
+        if (xQueueReceive(logLines, &line, pdMS_TO_TICKS(100)) == pdTRUE)
+            storeLogLine(line);
+
+        stateDataLogger.processPending();
+        const bool force = uxQueueMessagesWaiting(logLines) == 0 && flushRequested.exchange(false);
+        flushBufferedLog(force);
+
+        if (millis() - lastStorageCheck >= loggingStallMs)
+        {
+            const size_t total = SPIFFS.totalBytes();
+            const size_t used = SPIFFS.usedBytes();
+            setHealthCondition(HEALTH_FLASH_LOW, total == 0 || used >= total || total - used < total / 10);
+            lastStorageCheck = millis();
+        }
+        // Give the scheduler a chance to run other tasks even with a full queue.
+        vTaskDelay(1);
+    }
+}
+#endif
+
+void submitLogMessage(bool green, const char *format, va_list arguments)
+{
+    char message[512];
+    if (vsnprintf(message, sizeof(message), format, arguments) < 0)
+        return;
+
+    LogLine line{};
+    line.timestamp = controllerEpochTime();
+    line.green = green;
+    if (formatLogLine(line.text, sizeof(line.text), message, line.timestamp) <= 0)
+        return;
+
+#ifdef ESP32
+    if (!loggingStarted.load())
+        printLogLine(line); // Boot or worker allocation failure: never write flash here.
+    else if (flashLoggingAvailable())
+        xQueueSend(logLines, &line, 0);
+#else
+    storeLogLine(line);
+    flushBufferedLog(false);
+#endif
+}
+}
+
+#ifdef ESP32
+void beginFlashLogging()
+{
+    logLines = xQueueCreate(8, sizeof(LogLine));
+    lastLoggingProgress.store(millis());
+    if (logLines && xTaskCreate(flashLoggingTask, "flash_log", 6144, nullptr, 1, nullptr) == pdPASS)
+    {
+        loggingStarted.store(true);
+        return;
+    }
+    if (logLines)
+        vQueueDelete(logLines);
+    Serial.println("Flash logging task unavailable; running without flash logs");
+}
+
+bool flashLoggingAvailable()
+{
+    // Load the heartbeat first so a concurrent update cannot make the age wrap.
+    const unsigned long progress = lastLoggingProgress.load();
+    return loggingStarted.load() && millis() - progress < loggingStallMs;
+}
+#endif
+
+void writeLogMessage(const char *format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    submitLogMessage(false, format, arguments);
+    va_end(arguments);
+}
+
+void writeGreenLogMessage(const char *format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    submitLogMessage(true, format, arguments);
+    va_end(arguments);
+}
+
+void flushLogBuffer(bool force)
+{
+#ifdef ESP32
+    if (force)
+        flushRequested.store(true);
+#else
+    flushBufferedLog(force);
+#endif
+}
+
 boolean sendFile(String path)
 {
+    path = normalizeLogPath(path);
     File file = SPIFFS.open(path, "r");
-    if (!file)
+    // ESP32 SPIFFS can return a directory handle for a missing file path.
+    if (!file || file.isDirectory())
     {
         return false;
     }

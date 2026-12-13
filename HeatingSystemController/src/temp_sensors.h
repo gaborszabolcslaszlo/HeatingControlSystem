@@ -85,7 +85,7 @@ bool isConfiguredSensorId(const std::string &id)
   for (JsonPair group : configContent["HeatingSystem"].as<JsonObject>())
     for (JsonObject element : group.value().as<JsonArray>())
       for (JsonObject configured : element["sensors"].as<JsonArray>())
-        if (configured["id"].as<String>() == id.c_str())
+        if (configured["extension"].isNull() && configured["id"].as<String>() == id.c_str())
           return true;
   return false;
 }
@@ -106,7 +106,7 @@ void configureDsSensorFilter(int slot, const std::string &id)
   for (JsonPair group : configContent["HeatingSystem"].as<JsonObject>())
     for (JsonObject element : group.value().as<JsonArray>())
       for (JsonObject configured : element["sensors"].as<JsonArray>())
-        if (configured["id"].as<String>() == id.c_str())
+        if (configured["extension"].isNull() && configured["id"].as<String>() == id.c_str())
         {
           filter.hasMinimum = !configured["minTemp"].isNull();
           filter.hasMaximum = !configured["maxTemp"].isNull();
@@ -284,6 +284,7 @@ void updateDsSensors()
   }
   for (const auto &configured : Sensor::LocationsById)
   {
+    if (configured.first.find('/') != std::string::npos) continue;
     bool found = false;
     for (int i = 0; i < count; ++i)
       if (sensorAddressStrings[i] == configured.first)
@@ -400,7 +401,7 @@ void ds18b20SensorTask(void *)
         for (JsonPair group : configContent["HeatingSystem"].as<JsonObject>())
           for (JsonObject element : group.value().as<JsonArray>())
             for (JsonObject configured : element["sensors"].as<JsonArray>())
-              if (configured["id"].as<String>() == id.c_str())
+              if (configured["extension"].isNull() && configured["id"].as<String>() == id.c_str())
               {
                 SensorSampleFilter &filter = dsSensorFilters[slot];
                 filter.hasMinimum = !configured["minTemp"].isNull();
@@ -471,7 +472,8 @@ void setupSensors()
   configuredSensorCount = 0;
   for (JsonPair group : configContent["HeatingSystem"].as<JsonObject>())
     for (JsonObject element : group.value().as<JsonArray>())
-      configuredSensorCount += element["sensors"].as<JsonArray>().size();
+      for (JsonObject sensor : element["sensors"].as<JsonArray>())
+        if (sensor["extension"].isNull() || sensor["extension"].as<String>().isEmpty()) ++configuredSensorCount;
 
   int detectedSensorCount = 0;
   const unsigned long startupDeadline = millis() + DS18B20_STARTUP_TIMEOUT_MS;

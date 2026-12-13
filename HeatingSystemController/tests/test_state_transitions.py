@@ -215,9 +215,10 @@ def test_kazan_state_transition_sequence(
         read_state=read_state,
     )
 
+    # A 35 °C-os védelmi küszöb alá visszük a visszatérőt, hiszterézissel együtt.
     _set_temperatures(
         set_sensor_values,
-        **{KAZAN_BODY: 45, KAZAN_TOUR: 45, KAZAN_RETOUR: 40},
+        **{KAZAN_BODY: 45, KAZAN_TOUR: 45, KAZAN_RETOUR: 30},
     )
     state = _wait_for_states(
         read_state,

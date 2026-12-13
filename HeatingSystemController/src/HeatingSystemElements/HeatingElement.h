@@ -99,6 +99,7 @@ public:
 protected:
     bool needHeating;
     MessageBus &messageBus;
+    virtual void updatePumps();
     virtual void onMessageReceived(const std::string &message);
 };
 

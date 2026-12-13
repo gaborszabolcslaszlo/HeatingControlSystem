@@ -9,6 +9,7 @@
 #include <map>
 #include <string>
 #include "comon.h"
+#include "extension_config.h"
 
 // Globális webszerver változó
 extern ESP8266WebServer server;
@@ -63,7 +64,7 @@ void loadConfig()
   size_t bytesRead = configFile.readBytes(buf.get(), size);
   buf[bytesRead] = '\0';
 
-  DeserializationError error = deserializeJson(configContent, buf.get(), bytesRead);
+  DeserializationError error = deserializeJson(configContent, buf.get(), bytesRead, DeserializationOption::NestingLimit(configJsonNestingLimit));
 
   if (error)
   {
@@ -79,6 +80,7 @@ void loadConfig()
   config.APSSID = configContent["AP_SSID"].as<String>();
   config.APPassword = configContent["AP_Password"].as<String>();
   config.wifiMode = configContent["WifiMode"].as<String>();
+  if (configContent["Extensions"].size() && config.wifiMode == "STA") config.wifiMode = "STA+AP";
   config.hostname = configContent["hostname"].as<String>();
   config.communicationTypeWebApp = configContent["comType"].as<String>();
   logInfo("Config betöltve:\n");
@@ -94,7 +96,7 @@ void saveConfig()
   File existingConfig = SPIFFS.open("/config.json", "r");
   if (existingConfig)
   {
-    DeserializationError error = deserializeJson(jsonBuffer, existingConfig);
+    DeserializationError error = deserializeJson(jsonBuffer, existingConfig, DeserializationOption::NestingLimit(configJsonNestingLimit));
     existingConfig.close();
     if (error)
     {
@@ -129,13 +131,15 @@ bool validateConfigurationJson(const String &jsonData, String &errorMessage)
   {
     return value.is<int>() || value.is<float>() || value.is<double>();
   };
-  DeserializationError error = deserializeJson(doc, jsonData);
+  DeserializationError error = deserializeJson(doc, jsonData, DeserializationOption::NestingLimit(configJsonNestingLimit));
   if (error)
   {
     errorMessage = "Érvénytelen JSON: " + String(error.c_str());
     return false;
   }
 
+  std::string extensionError;
+  if (!normalizeExtensions(doc, extensionError)) { errorMessage = extensionError.c_str(); return false; }
   JsonObject root = doc.as<JsonObject>();
   if (root.isNull())
   {
@@ -183,7 +187,7 @@ bool validateConfigurationJson(const String &jsonData, String &errorMessage)
 
   std::map<std::string, bool> sensorIds;
   bool hasBoiler = false;
-  const char *elementTypes[] = {"KAZAN", "RADIATOR", "PUFER"};
+  const char *elementTypes[] = {"KAZAN", "RADIATOR", "PUFER", "BOJLER"};
   for (const char *elementType : elementTypes)
   {
     if (!heatingSystem.containsKey(elementType))
@@ -240,7 +244,9 @@ bool validateConfigurationJson(const String &jsonData, String &errorMessage)
           errorMessage = String("Hiányos szenzorkonfiguráció: ") + elementName;
           return false;
         }
-        if (position != "body" && position != "tour" && position != "retour")
+        const bool bojlerPosition = String(elementType) == "BOJLER" &&
+            (position == "bojler_in" || position == "bojler_out");
+        if (position != "body" && position != "tour" && position != "retour" && !bojlerPosition)
         {
           errorMessage = String("Érvénytelen szenzorpozíció: ") + position;
           return false;
@@ -307,7 +313,7 @@ bool validateConfigurationJson(const String &jsonData, String &errorMessage)
         int minSignal = pump["minControlSig"] | -1;
         int maxSignal = pump["maxControlSig"] | -1;
         int ioNumber = pump["IOnumber"] | -1;
-        if (!pump.containsKey("IOnumber") || ioNumber < 0 || ioNumber > 15 ||
+        if (!pump.containsKey("IOnumber") || ioNumber < 0 || ioNumber > 65535 ||
             minSignal < 0 || maxSignal > 100 || minSignal > maxSignal)
         {
           errorMessage = String("Hibás szivattyú vezérlési tartomány: ") + pumpName;
@@ -316,11 +322,12 @@ bool validateConfigurationJson(const String &jsonData, String &errorMessage)
         if (pump.containsKey("pid"))
         {
           JsonObject pid = pump["pid"].as<JsonObject>();
+          const bool usesErrorExpression = pid.containsKey("errorExpression");
           String tempSensorId = pid["tempSensorId"].as<String>();
           float deadZoneMin = pid["deadZoneMin"] | 0.0f;
           float deadZoneMax = pid["deadZoneMax"] | 0.0f;
-          if (pid.isNull() || tempSensorId.length() == 0 ||
-              !pid.containsKey("setPoint") || !isNumber(pid["setPoint"]) ||
+          if (pid.isNull() ||
+              (!usesErrorExpression && (tempSensorId.length() == 0 || !isNumber(pid["setPoint"]))) ||
               !pid.containsKey("enabled") || !pid["enabled"].is<bool>() ||
               !pid.containsKey("p") || !isNumber(pid["p"]) ||
               !pid.containsKey("i") || !isNumber(pid["i"]) ||
@@ -336,7 +343,7 @@ bool validateConfigurationJson(const String &jsonData, String &errorMessage)
             errorMessage = String("Hibás PID dead zone: ") + pumpName;
             return false;
           }
-          if (sensorIds.count(std::string(tempSensorId.c_str())) == 0)
+          if (!usesErrorExpression && sensorIds.count(std::string(tempSensorId.c_str())) == 0)
           {
             errorMessage = String("A PID ismeretlen szenzorra hivatkozik: ") + tempSensorId;
             return false;
@@ -371,7 +378,7 @@ void handleFileUploadByPlanText()
 
     // JSON parsolás
     DynamicJsonDocument doc(8192);
-    DeserializationError error = deserializeJson(doc, jsonData);
+    DeserializationError error = deserializeJson(doc, jsonData, DeserializationOption::NestingLimit(configJsonNestingLimit));
 
     if (error)
     {

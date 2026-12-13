@@ -1,4 +1,5 @@
 #include "platform_compat.h"
+#include "extension_bus.h"
 #include <exception>
 
 #include <PCA9685.h>
@@ -56,6 +57,7 @@ void webSocketEvent(uint8_t num, WStype_t type, uint8_t *payload, size_t length)
       {
         logInfo("Hitelesítés sikeres!\n");
         isAuthenticated = true;
+        isDataNew = true;
         webSocket.sendTXT(num, "Authentication successful!");
       }
       else
@@ -145,7 +147,7 @@ void initializeSerialAndHardware()
   logInfo("[TEST] PCA9685 inicializalas kihagyva; API teszt mod\n");
 #endif
 
-  for (int i = 1; i <= static_cast<int>(MAX_IO_ID); i++)
+  for (int i = 1; i < 16; i++)
   {
     IOMap[i] = 0;
   }
@@ -233,7 +235,11 @@ void startWifiAccessPoint()
     return;
   }
 
+#ifdef ESP32
+  WiFi.softAP(config.APSSID, config.APPassword, 1, false, 8);
+#else
   WiFi.softAP(config.APSSID, config.APPassword);
+#endif
   logInfo("AP IP: %s\n", WiFi.softAPIP().toString().c_str());
 }
 
@@ -243,13 +249,7 @@ void initializeNetwork()
   connectToWifiStation();
   startWifiAccessPoint();
 
-  // Az NTP kliens UDP kapcsolatot használ. Az ESP32-n csak akkor indítjuk,
-  // amikor a WiFi hálózati réteg már inicializálva van és van STA kapcsolat.
-  if (WiFi.status() == WL_CONNECTED)
-  {
-    timeClient.begin();
-    timeClient.update();
-  }
+  updateControllerTime();
 }
 
 void registerHttpRoutes()
@@ -285,6 +285,9 @@ void registerHttpRoutes()
   server.on("/reboot", HTTP_GET, handleReboot);
   server.on("/state", HTTP_GET, hadleStateRequest);
   server.on("/setTemp", HTTP_POST, handleSetTemperatureTest);
+#ifdef TESTINGOVER_API
+  server.on("/extensions/test-sensors", HTTP_POST, handleExtensionTestSensors);
+#endif
   server.on("/deviceInfo", HTTP_GET, handleDeviceInfo);
   server.on("/sensors/rescan", HTTP_GET, handleDsSensorRescan);
   server.on("/sensors/rescan", HTTP_POST, handleDsSensorRescan);
@@ -303,7 +306,8 @@ void registerHttpRoutes()
                   {HEALTH_SENSOR_SPIKE, "HEALTH_SENSOR_SPIKE", "Sensor reading spike detected"},
                   {HEALTH_OVERHEAT, "HEALTH_OVERHEAT", "Boiler overheating detected"},
                   {HEALTH_MEMORY_FRAGMENTED, "HEALTH_MEMORY_FRAGMENTED", "Memory is fragmented"},
-                  {HEALTH_FLASH_LOW, "HEALTH_FLASH_LOW", "Filesystem space is low or unavailable"}};
+                  {HEALTH_FLASH_LOW, "HEALTH_FLASH_LOW", "Filesystem space is low or unavailable"},
+                  {HEALTH_LOGGING_STALLED, "HEALTH_LOGGING_STALLED", "Flash logging worker is not responding"}};
               bool first = true;
               for (const auto &item : messages)
               {
@@ -323,7 +327,7 @@ void registerHttpRoutes()
   server.on("/api/state-history/raw", HTTP_GET, []()
             { stateDataLogger.handleRawGet(); });
   server.on("/state-history", HTTP_GET, []()
-            { stateDataLogger.handleGet(); });
+            { stateDataLogger.handleHistoryFileList(); });
   server.on("/state-history", HTTP_DELETE, []()
             { stateDataLogger.handleDelete(); });
 
@@ -383,9 +387,15 @@ void setup()
   initializeSerialAndHardware();
   initializeHeatingSystem();
   initializeNetwork();
+  { JsonDocument checked; checked.set(configContent); std::string why;
+    if (normalizeExtensions(checked, why)) beginExtensions(configContent);
+    else logError("Extensions disabled: %s\n", why.c_str()); }
+  stateDataLogger.begin();
+#ifdef ESP32
+  beginFlashLogging();
+#endif
   initializeWebServer();
   initializeHeatingSensors();
-  stateDataLogger.begin();
   initializeWebSocket();
   initializeRuntime();
   enableInitialHeatingDemand();
@@ -434,10 +444,7 @@ void handleHttpRequests()
 
 void updateSensorsAndReportDuration()
 {
-  if (WiFi.status() == WL_CONNECTED)
-  {
-    timeClient.update();
-  }
+  updateControllerTime();
   unsigned long sensorUpdateStarted = millis();
   updateDsSensors();
   unsigned long sensorUpdateDuration = millis() - sensorUpdateStarted;
@@ -484,9 +491,6 @@ void reportPeriodicMemoryUsage()
     const size_t freeHeap = heap_caps_get_free_size(MALLOC_CAP_8BIT);
     const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
     setHealthCondition(HEALTH_MEMORY_FRAGMENTED, freeHeap > 0 && largest < freeHeap / 2);
-    const size_t total = SPIFFS.totalBytes();
-    const size_t used = SPIFFS.usedBytes();
-    setHealthCondition(HEALTH_FLASH_LOW, total == 0 || used >= total || total - used < total / 10);
 #endif
   }
 }
@@ -540,6 +544,7 @@ void loop()
 {
   reconnectWifiIfNeeded();
   handleHttpRequests();
+  updateExtensions();
   updateSensorsAndReportDuration();
 #if defined(HEALTH_YELLOW_PIN) && defined(HEALTH_RED_PIN)
   const uint32_t healthConditions = getHealthConditions();
@@ -549,7 +554,11 @@ void loop()
 #endif
   consumeHeatingSystemUpdateSignal();
   stateDataLogger.capture();
+#ifdef ESP32
+  setHealthCondition(HEALTH_LOGGING_STALLED, !flashLoggingAvailable());
+#else
   flushLogBuffer();
+#endif
   processWebSocket();
   reportPeriodicMemoryUsage();
   broadcastStateIfChanged();

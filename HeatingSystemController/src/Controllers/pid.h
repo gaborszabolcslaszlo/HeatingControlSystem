@@ -3,6 +3,17 @@
 #define PID_H
 
 #include <string>
+#include <vector>
+
+struct PidErrorTerm
+{
+    enum Operation { CONSTANT, SENSOR, ADD, SUBTRACT, MULTIPLY, DIVIDE };
+    Operation operation;
+    float constant;
+    std::string sensorId;
+};
+
+constexpr unsigned int maxPidErrorTerms = 31;
 
 class PID
 {
@@ -28,6 +39,7 @@ public:
     bool allparamok;
 
     std::string tempSensorId;
+    std::vector<PidErrorTerm> errorExpression;
 
     float setPointConfig;
 

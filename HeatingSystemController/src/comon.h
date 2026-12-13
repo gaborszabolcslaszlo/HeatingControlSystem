@@ -33,13 +33,11 @@ enum LogLevel
 
 #ifndef UNIT_TESTING
 #include "platform_compat.h"
-#include <WiFiUdp.h>
-#include <NTPClient.h>
 
 extern ESP8266WebServer server;
 
-extern WiFiUDP ntpUDP;
-extern NTPClient timeClient; // 1 órás időeltolás (3600 másodperc), 600 másodpercenként frissít
+void updateControllerTime();
+unsigned long controllerEpochTime();
 
 // Log fájl neve
 extern const char *logFileName;
@@ -47,8 +45,15 @@ extern const char *logFileName;
 // Tartalom típus meghatározása fájlnév alapján
 String getContentType(String filename);
 String getFormattedDate();
+String getFormattedDate(unsigned long epochTime);
+#ifdef ESP32
+void beginFlashLogging();
+bool flashLoggingAvailable();
+#endif
 
 void createLogFile();
+bool appendSpiffsFile(const String &path, const uint8_t *data, size_t length,
+                      const uint8_t *tail = nullptr, size_t tailLength = 0);
 void writeLogMessage(const char *format, ...);
 void writeGreenLogMessage(const char *format, ...);
 void flushLogBuffer(bool force = false);

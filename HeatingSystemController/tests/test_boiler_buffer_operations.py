@@ -77,8 +77,71 @@ def _temperatures(element, *, tour, retour, body):
     }
 
 
+@pytest.fixture(scope="module")
+def extension_test_temperatures(api_session, api_base_url):
+    """A tesztpadon mért érték helyett a slave saját teszt API-ját használjuk."""
+    response = api_session.get(f"{api_base_url}/configuration", timeout=(2, 15))
+    response.raise_for_status()
+    configuration = response.json()
+    endpoint = f"{api_base_url}/extensions/test-sensors"
+
+    def read_snapshot():
+        result = api_session.get(f"{api_base_url}/state", timeout=(2, 15))
+        result.raise_for_status()
+        return result.json()
+
+    def replace(name, values):
+        response = api_session.post(
+            endpoint, json={"extension": name, "sensors": values}, timeout=(2, 15),
+        )
+        assert response.status_code == 202, response.text
+        revision = response.json()["revision"]
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            snapshot = read_snapshot()
+            status = snapshot.get(name, {})
+            if (
+                status.get("online") == "true"
+                and status.get("testRevision") == str(revision)
+                and all(snapshot.get(f"{name}/{sensor}") == value for sensor, value in values.items())
+            ):
+                return
+            time.sleep(0.5)
+        pytest.fail(f"{name} nem igazolta vissza a(z) {revision}. tesztszenzor-pillanatképet")
+
+    original = {}
+    try:
+        for extension in configuration.get("Extensions", []):
+            name = extension["name"]
+            values = {
+                sensor["id"]: 20.0
+                for elements in configuration["HeatingSystem"].values()
+                for element in elements
+                for sensor in element.get("sensors", [])
+                if sensor.get("extension") == name
+            }
+            if not values:
+                continue
+            snapshot = read_snapshot()
+            status = snapshot.get(name, {})
+            assert status.get("online") == "true", f"{name} offline a kazántesztek előtt"
+            assert status.get("testOverApi") == "true", f"{name} nem tesztfirmware-rel fut"
+            original[name] = {
+                sensor: snapshot[f"{name}/{sensor}"]
+                for sensor in values
+                if isinstance(snapshot.get(f"{name}/{sensor}"), (int, float))
+            }
+            replace(name, values)
+        yield
+    finally:
+        for name, values in original.items():
+            replace(name, values)
+
+
 @pytest.fixture(params=["preheat", "cooling"])
-def boiler_operation(request, api_session, api_base_url, set_sensor_values, read_state):
+def boiler_operation(
+    request, api_session, api_base_url, set_sensor_values, read_state, extension_test_temperatures,
+):
     """Élő konfigurációból választ kazánt/puffert, és mindig takarít maga után."""
     action = request.param
     key = "preheatFromPuffer" if action == "preheat" else "coolingFromPuffer"
@@ -113,6 +176,7 @@ def boiler_operation(request, api_session, api_base_url, set_sensor_values, read
         for elements in system.values()
         for element in elements
         for sensor in element.get("sensors", [])
+        if not sensor.get("extension")
     }
     values.update(_temperatures(boiler, tour=cold, retour=cold - 5, body=cold))
     values.update(_temperatures(buffer, tour=warm, retour=cold - minimum_delta - 10, body=warm))
@@ -120,11 +184,16 @@ def boiler_operation(request, api_session, api_base_url, set_sensor_values, read
         boiler["name"]: "COOLD", buffer["name"]: "STANDBY",
         "HeatingController": "STANDBY",
     }
-    run_ids = tuple(
-        str(pump["IOnumber"])
-        for element in (boiler, buffer)
-        for pump in element["pumps"]
-        if not pump.get("dischargepump", False)
+    boiler_pumps = [pump for pump in boiler["pumps"] if not pump.get("dischargepump", False)]
+    # Előfűtéskor a puffer kisül, kazánhűtéskor a puffer töltődik.
+    buffer_pumps = [
+        pump for pump in buffer["pumps"]
+        if pump.get("dischargepump", False) == (action == "preheat")
+    ]
+    assert boiler_pumps and buffer_pumps, "Hiányzik a művelethez tartozó keringetőszivattyú"
+    run_ids = tuple(str(pump["IOnumber"]) for pump in boiler_pumps + buffer_pumps)
+    buffer_pwm_ids = tuple(
+        str(pump["IOnumber"]) for pump in buffer_pumps if pump["workingMode"] == "PWM"
     )
     stopped_ids = tuple(str(io) for io in config.get("stopPumpIds", []))
 
@@ -150,7 +219,7 @@ def boiler_operation(request, api_session, api_base_url, set_sensor_values, read
         yield {
             "action": action, "boiler": boiler, "buffer": buffer, "config": config,
             "values": values, "idle": expected_idle, "run_ids": run_ids,
-            "stopped_ids": stopped_ids,
+            "stopped_ids": stopped_ids, "buffer_pwm_ids": buffer_pwm_ids,
             "running": {
                 boiler["name"]: "PREHEAT_FROM_PUFFER" if action == "preheat" else "COOLING_FROM_PUFFER",
                 buffer["name"]: "CHARGE",
@@ -170,16 +239,14 @@ def _start(case, session, base_url, read_state):
         state, active=case["run_ids"], inactive=case["stopped_ids"], read_state=read_state,
     )
     expected_pwm = case["config"].get("bufferPumpSignal", case["config"].get("pumpSignal", 100))
-    for pump in case["buffer"]["pumps"]:
-        if pump.get("workingMode") == "PWM" and not pump.get("dischargepump", False):
-            io = str(pump["IOnumber"])
-            actual = state[io]
-            passed = actual == pytest.approx(expected_pwm, abs=1)
-            session.record_assertion(
-                f"Puffer PWM beállított értéke: IO{io}", expected_pwm, actual, passed,
-                element=f"IO{io}", trace_index=getattr(read_state, "_last_trace_index", None),
-            )
-            assert passed, f"IO{io}: elvárt {expected_pwm}%, tényleges {actual}%"
+    for io in case["buffer_pwm_ids"]:
+        actual = state[io]
+        passed = actual == pytest.approx(expected_pwm, abs=1)
+        session.record_assertion(
+            f"Puffer PWM beállított értéke: IO{io}", expected_pwm, actual, passed,
+            element=f"IO{io}", trace_index=getattr(read_state, "_last_trace_index", None),
+        )
+        assert passed, f"IO{io}: elvárt {expected_pwm}%, tényleges {actual}%"
 
 
 def test_boiler_buffer_start_and_cancel(boiler_operation, api_session, api_base_url, read_state):

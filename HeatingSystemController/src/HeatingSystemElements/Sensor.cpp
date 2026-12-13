@@ -1,4 +1,5 @@
 #include "Sensor.h"
+#include <cmath>
 #include <cstdio>
 
 std::map<std::string, Sensor::Location> Sensor::LocationsById;
@@ -14,6 +15,10 @@ std::string positionToString(SensorPosition pos)
         return "retour";
     case SensorPosition::BODY:
         return "body";
+    case SensorPosition::BOJLER_IN:
+        return "bojler_in";
+    case SensorPosition::BOJLER_OUT:
+        return "bojler_out";
     default:
         return "unknown";
     }
@@ -28,6 +33,10 @@ SensorPosition stringToPosition(const std::string &positionStr)
         return SensorPosition::RETOUR;
     if (positionStr == "body")
         return SensorPosition::BODY;
+    if (positionStr == "bojler_in")
+        return SensorPosition::BOJLER_IN;
+    if (positionStr == "bojler_out")
+        return SensorPosition::BOJLER_OUT;
     return SensorPosition::UNKNOWN; // Return Invalid for any other string
 };
 
@@ -83,6 +92,12 @@ void Sensor::describeId(const std::string &id, char *buffer, size_t bufferSize)
         break;
     case SensorPosition::BODY:
         position = "body";
+        break;
+    case SensorPosition::BOJLER_IN:
+        position = "bojler_in";
+        break;
+    case SensorPosition::BOJLER_OUT:
+        position = "bojler_out";
         break;
     default:
         break;
@@ -182,7 +197,8 @@ void Sensor::update()
 #else
     if (SensorsValue.find(id) != SensorsValue.end())
     {
-        setTemperature(SensorsValue[id]);
+        if (id.find("/") != std::string::npos && !std::isfinite(SensorsValue[id])) temperature = NAN;
+        else setTemperature(SensorsValue[id]);
     }
     // SensorsValue[id.c_str()] = getTemperature();
 #endif
@@ -191,15 +207,5 @@ void Sensor::update()
 
 std::string Sensor::positionToString(SensorPosition pos) const
 {
-    switch (pos)
-    {
-    case SensorPosition::TOUR:
-        return "tour";
-    case SensorPosition::RETOUR:
-        return "retour";
-    case SensorPosition::BODY:
-        return "body";
-    default:
-        return "invalid";
-    }
+    return ::positionToString(pos);
 }

@@ -54,15 +54,17 @@ def _state_history_files(api_session, api_base_url: str) -> dict:
     return payload
 
 
-def _assert_raw_history_file(response, expected_size: int | None = None) -> None:
+def _assert_raw_history_file(response, listed_size: int, *, active: bool) -> None:
     response.raise_for_status()
     assert response.headers.get("Content-Type", "").startswith(
         "application/octet-stream"
     )
     content = response.content
     assert len(content) > 8, "A letöltött history fájl üres vagy túl rövid"
-    if expected_size is not None:
-        assert len(content) == expected_size
+    if active:
+        assert len(content) >= listed_size, "Az aktív naplószegmens letöltése rövidebb a listázottnál"
+    else:
+        assert len(content) == listed_size, "A lezárt naplószegmens mérete eltér a listázottól"
     # Új fájlok HLOG fejléccel kezdődnek, régebbi firmware fájljai viszont
     # közvetlenül schema rekorddal indulhatnak.
     offset = 8 if content[:4] == b"HLOG" else 0
@@ -75,6 +77,7 @@ def _assert_raw_history_file(response, expected_size: int | None = None) -> None
         assert frame_end <= len(content), "Csonka history rekord"
         record_types.append(record_type)
         offset = frame_end
+    assert offset == len(content), "Csonka history rekordfejléc"
     assert 1 in record_types, "Hiányzik a history schema rekord"
     assert 2 in record_types, "Hiányzik a history minta rekord"
 
@@ -344,14 +347,18 @@ def test_state_history_rotates_and_raw_files_are_downloadable(
         f"fájlok: {latest_files}"
     )
     # A két legfrissebb szegmenst a raw API-n keresztül is ellenőrizzük.
-    for file_name in sorted(latest_files)[-2:]:
+    # Az első fájl neve nem tartalmaz sorszámot; utána a számozott szegmensek jönnek.
+    recent_files = sorted(latest_files)[-2:]
+    for file_name in recent_files:
         assert latest_files[file_name] > 8, f"Üres history fájl: {file_name}"
         response = api_session.get(
             f"{api_base_url}/api/state-history/raw",
             params={"name": file_name},
             timeout=(2, 120),
         )
-        _assert_raw_history_file(response, expected_size=latest_files[file_name])
+        _assert_raw_history_file(
+            response, latest_files[file_name], active=file_name == recent_files[-1],
+        )
 
 
 @pytest.mark.integration
@@ -578,6 +585,75 @@ def test_manual_control_pumps_api_stress(api_session, api_base_url):
         ),
         "/manualControlPumps",
     )
+
+
+@pytest.mark.integration
+def test_manual_control_pumps_posts_all_outputs(api_session, api_base_url, read_state):
+    """A teljes kimenetlista elfogadható, hibás PWM-nél nincs részleges írás."""
+    endpoint = f"{api_base_url}/manualControlPumps"
+    timeout = (2, 15)
+    response = api_session.get(endpoint, timeout=timeout)
+    response.raise_for_status()
+    original = response.json()["outputs"]
+    if len(original) <= 8:
+        pytest.skip("The regression requires more than eight configured outputs")
+
+    state = read_state()
+    config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    for extension in config.get("Extensions", []):
+        module = extension["name"]
+        status = state.get(module, {})
+        if status.get("online") != "true" or status.get("testOverApi") != "true":
+            continue
+        channels = [
+            (str(extension["ioOffset"] + output["channel"]), f'io{output["channel"]}')
+            for output in extension["outputs"]
+            if str(extension["ioOffset"] + output["channel"]) in original
+        ]
+        if len(channels) >= 2:
+            break
+    else:
+        pytest.skip("Requires an online TESTINGOVER_API extension with two outputs")
+
+    (first, first_reported), (second, second_reported) = channels[:2]
+    original_test_outputs = {io: original[io] for io in (first, second)}
+    valid = {
+        io: settings if settings["manual"] else {"manual": False}
+        for io, settings in original.items()
+    }
+    valid[first] = {"manual": True, "value": 100}
+    valid[second] = {"manual": True, "value": 0}
+    try:
+        response = api_session.post(endpoint, json=valid, timeout=timeout)
+        assert response.status_code == 200, response.text
+
+        reported = read_state()[module]
+        if reported.get(first_reported) != "100.000000" or reported.get(second_reported) != "0.000000":
+            reported = _read_state_after_failed_check(read_state)[module]
+        assert float(reported[first_reported]) == 100
+        assert float(reported[second_reported]) == 0
+
+        invalid = {
+            first: {"manual": True, "value": 0},
+            second: {"manual": True, "value": 101},
+            **{io: settings for io, settings in valid.items() if io not in original_test_outputs},
+        }
+        response = api_session.post(endpoint, json=invalid, timeout=timeout)
+        assert response.status_code == 400, response.text
+        assert response.json()["error"] == "PWM value must be between 0 and 100"
+
+        response = api_session.get(endpoint, timeout=timeout)
+        response.raise_for_status()
+        outputs = response.json()["outputs"]
+        assert outputs[first] == valid[first]
+        assert outputs[second] == valid[second]
+    finally:
+        # Az automata mód visszaállítása önmagában nem írja át a kimeneti értéket.
+        restore_values = {io: settings["value"] for io, settings in original_test_outputs.items()}
+        try:
+            api_session.post(endpoint, json=restore_values, timeout=timeout).raise_for_status()
+        finally:
+            api_session.post(endpoint, json=original_test_outputs, timeout=timeout).raise_for_status()
 
 
 @pytest.mark.integration

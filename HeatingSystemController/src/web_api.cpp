@@ -6,6 +6,7 @@
 #include <cmath>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "app_globals.h"
 #include "hardware_io.h"
@@ -116,9 +117,9 @@ void handleBoilerBufferOperation()
       server.send(409, "application/json", "{\"error\":\"System health does not allow boiler operation\"}");
       return;
     }
-    for (bool manual : manualIOOverrides)
+    for (const auto &manual : manualIOOverrides)
     {
-      if (manual)
+      if (manual.second)
       {
         server.send(409, "application/json", "{\"error\":\"Release manual pump overrides before starting\"}");
         return;
@@ -317,8 +318,8 @@ void handleManualMode()
     int io;
     bool manual;
     int duty;
-  } outputs[8];
-  size_t outputCount = 0;
+  };
+  std::vector<ManualOutput> outputs;
 
   // Először minden mezőt ellenőrzünk, így hibás kérésnél nem történik
   // részleges IO-módosítás.
@@ -328,7 +329,7 @@ void handleManualMode()
     char *end = nullptr;
     long io = std::strtol(key, &end, 10);
     if (key[0] == '\0' || end == key || *end != '\0' ||
-        io < 0 || io > 255 || IOMap.find(static_cast<int>(io)) == IOMap.end())
+        io < 0 || io > 65535 || IOMap.find(static_cast<int>(io)) == IOMap.end())
     {
       server.send(400, "application/json", "{\"error\":\"Invalid or unknown IO key\"}");
       return;
@@ -371,29 +372,27 @@ void handleManualMode()
       return;
     }
 
-    if (outputCount >= 8 ||
-        (manual && (!std::isfinite(dutyValue) || dutyValue < 0.0f ||
-                    dutyValue > 100.0f)))
+    if (manual && (!std::isfinite(dutyValue) || dutyValue < 0.0f || dutyValue > 100.0f))
     {
       server.send(400, "application/json", "{\"error\":\"PWM value must be between 0 and 100\"}");
       return;
     }
 
-    outputs[outputCount++] = {
+    outputs.push_back({
         static_cast<int>(io),
         manual,
-        static_cast<int>(std::lround(dutyValue))};
+        static_cast<int>(std::lround(dutyValue))});
   }
 
-  for (size_t i = 0; i < outputCount; ++i)
+  for (const ManualOutput &output : outputs)
   {
-    if (outputs[i].manual)
+    if (output.manual)
     {
-      setManualPwmIO(outputs[i].io, outputs[i].duty);
+      setManualPwmIO(output.io, output.duty);
     }
     else
     {
-      clearManualIO(outputs[i].io);
+      clearManualIO(output.io);
     }
   }
 
@@ -425,8 +424,7 @@ void handleManualModeStatus()
     json += "\"value\":";
     json += String(pair.second);
     json += ",\"manual\":";
-    json += (io >= 0 && io < static_cast<int>(manualIOOverrides.size()) &&
-                     manualIOOverrides[static_cast<size_t>(io)]
+    json += (manualIOOverrides.count(io) && manualIOOverrides[io]
                  ? "true"
                  : "false");
     json += "}";
@@ -594,7 +592,8 @@ void hadleStateRequest()
 
   for (const auto &pair : Sensor::SensorsValue)
   {
-    if (pair.first.empty())
+    const bool valid = std::isfinite(pair.second);
+    if (pair.first.empty() || (!valid && pair.first.find('/') == std::string::npos))
     {
       continue;
     }
@@ -603,7 +602,7 @@ void hadleStateRequest()
     json += "\"";
     json += pair.first.c_str();
     json += "\":";
-    json += String(pair.second, 6);
+    json += valid ? String(pair.second, 6) : String("null");
   }
 
   for (const auto &outerPair : HeatingElement::ElementsStateMap)

@@ -16,7 +16,7 @@ constexpr size_t STATE_JSON_DOCUMENT_SIZE = 2048;
 constexpr size_t STATE_JSON_RESPONSE_SIZE = 1024;
 // A PCA9685 16 csatornát kezel: 0..15. A konfigurációban használt
 // 1..15 tartományt ezért az alkalmazásnak is teljesen támogatnia kell.
-constexpr size_t MAX_IO_ID = 15;
+constexpr size_t MAX_IO_ID = 65535;
 
 extern HeatingSystem *hs;
 extern Ticker timer;
@@ -30,6 +30,6 @@ extern unsigned long lastMemoryDiagnosticMs;
 extern volatile bool heatingSystemUpdatePending;
 extern PCA9685 pwmController;
 extern std::map<int, int> IOMap;
-extern std::array<bool, MAX_IO_ID + 1> manualIOOverrides;
+extern std::map<int, bool> manualIOOverrides;
 extern StaticJsonDocument<STATE_JSON_DOCUMENT_SIZE> stateJsonDocument;
 extern String stateJsonResponse;

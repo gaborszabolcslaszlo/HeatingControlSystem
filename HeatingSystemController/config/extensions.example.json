@@ -1,0 +1,29 @@
+{
+  "Extensions": [
+    {
+      "name": "Floor_and_Ceiling",
+      "deviceId": "floor-ceiling-01",
+      "token": "CHANGE_ME_SHARED_SECRET",
+      "ioOffset": 100,
+      "pollIntervalMs": 1000,
+      "timeoutMs": 5000,
+      "outputs": [
+        {"channel": 0, "mode": "PWM", "startupValue": 0, "failsafeValue": 0},
+        {"channel": 1, "mode": "ON/OFF", "startupValue": 0, "failsafeValue": 100}
+      ]
+    },
+    {
+      "name": "garazs_modul",
+      "deviceId": "garazs-01",
+      "token": "CHANGE_ME_OTHER_SECRET",
+      "ioOffset": 200,
+      "outputs": [{"channel": 0, "mode": "PWM", "startupValue": 0, "failsafeValue": 0}]
+    }
+  ],
+  "exampleSensor": {"extension": "Floor_and_Ceiling", "id": "2814576B00000059", "model": "DS18B20", "position": "tour"},
+  "examplePump": {
+    "extension": "Floor_and_Ceiling", "IOnumber": 0, "name": "mainCharge", "model": "ferro",
+    "workingMode": "PWM", "minControlSig": 0, "maxControlSig": 100,
+    "pid": {"extension": "Floor_and_Ceiling", "tempSensorId": "2814576B00000059", "enabled": true, "p": -3.6, "i": -0.1, "d": -0.2, "setPoint": 45}
+  }
+}

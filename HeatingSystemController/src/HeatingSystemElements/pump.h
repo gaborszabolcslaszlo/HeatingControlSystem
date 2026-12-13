@@ -62,5 +62,6 @@ private:
     int operationOverride = -1;
     int controlSignal = 0;
     PID pid_c;
+    bool readPidInput(float &input) const;
 };
 #endif

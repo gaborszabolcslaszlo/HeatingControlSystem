@@ -15,6 +15,8 @@
 #endif
 
 #include "HeatingSystemElements/HeatingController.h"
+#include "HeatingSystemElements/Bojler.h"
+#include "Controllers/pid_error_config.h"
 #include "HeatingSystemElements/boiler_buffer_config.h"
 #include <cassert>
 #include <cmath>
@@ -29,6 +31,57 @@ void writeIO(int id, int value) { outputs[id] = value; }
 void writePwmIO(int id, int value) { outputs[id] = value; }
 bool getManualIOValue(int, int &) { return false; }
 void logMessage(const char *, ...) {}
+
+static void test_hot_water_pump_error_expression()
+{
+    outputs.clear();
+    Sensor::SensorsValue = {{"retour", 50}, {"in", 40}};
+    JsonDocument doc;
+    assert(!deserializeJson(doc, R"json(
+        {"op":"-", "left":{"sensorId":"retour"},
+         "right":{"op":"+", "left":{"sensorId":"in"},
+                  "right":{"op":"/","left":{"op":"*","left":2,"right":3},"right":2}}}
+    )json"));
+    PID pid(5, 0, 0);
+    pid.allparamok = true;
+    assert(compilePidErrorExpression(doc.as<JsonVariantConst>(), pid.errorExpression));
+
+    MessageBus bus;
+    Bojler tank(bus, "HotWater");
+    tank.addPump(Pump(10, "pwm", "mock", 100, 0, "PWM", 11, false, pid));
+    tank.addPump(Pump(11, "relay", "mock", 100, 0, "ON/OFF", -1, false, PID()));
+    tank.update();
+    assert(outputs[10] == 0 && outputs[11] == 0);
+    tank.setNeedHeating(true);
+    clockMs += 1000;
+    tank.update();
+    assert(outputs[10] == 35 && outputs[11] == 100);
+    Sensor::SensorsValue["in"] = 50;
+    clockMs += 1000;
+    tank.update();
+    assert(outputs[10] == 0 && outputs[11] == 0);
+    Sensor::SensorsValue.erase("in");
+    clockMs += 1000;
+    tank.update();
+    assert(outputs[10] == 0 && outputs[11] == 0);
+    Sensor::SensorsValue["in"] = 40;
+    clockMs += 1000;
+    tank.update();
+    assert(outputs[10] == 35 && outputs[11] == 100);
+
+    PID invalid(5, 0, 0);
+    invalid.allparamok = true;
+    assert(!deserializeJson(doc, R"json({"op":"/","left":{"sensorId":"retour"},"right":0})json"));
+    assert(compilePidErrorExpression(doc.as<JsonVariantConst>(), invalid.errorExpression));
+    Pump invalidPump(12, "invalid", "mock", 100, 0, "PWM", -1, false, invalid);
+    invalidPump.enable();
+    invalidPump.update();
+    assert(outputs[12] == 0);
+
+    invalid.errorExpression.clear();
+    assert(!deserializeJson(doc, R"json({"op":"^","left":1,"right":2})json"));
+    assert(!compilePidErrorExpression(doc.as<JsonVariantConst>(), invalid.errorExpression));
+}
 
 struct Fixture
 {
@@ -287,5 +340,6 @@ int main()
         boiler.remove("preheatFromPuffer"); boiler.remove("coolingFromPuffer");
         assert(validateBoilerBufferConfiguration(doc["HeatingSystem"],error));
     }
-    puts("Boiler buffer operation tests passed");
+    test_hot_water_pump_error_expression();
+    puts("Boiler buffer and hot water pump operation tests passed");
 }
